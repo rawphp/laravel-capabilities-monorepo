@@ -125,8 +125,8 @@ type pinned struct {
 
 func TestWireContractCasesDecodeWithCLIEnvelopeTypes(t *testing.T) {
 	cases := wireCases(t)
-	if len(cases) != 22 {
-		t.Fatalf("wire v1 cases: got %d, want 22", len(cases))
+	if len(cases) < 22 {
+		t.Fatalf("wire v1 cases: got %d, want at least the 22 the PHP core pins", len(cases))
 	}
 	steps := 0
 	for name, c := range cases {
@@ -227,9 +227,21 @@ func checkData(t *testing.T, name string, i int, data json.RawMessage) {
 		if err := json.Unmarshal(data, &list); err != nil {
 			t.Errorf("%s step %d: catalog list does not decode: %v", name, i, err)
 		}
-		for _, row := range list.Capabilities {
+		var listed struct {
+			Capabilities []map[string]json.RawMessage `json:"capabilities"`
+		}
+		_ = json.Unmarshal(data, &listed)
+		for j, row := range list.Capabilities {
 			if row.Name == "" {
 				t.Errorf("%s step %d: catalog row without a name", name, i)
+			}
+			if j < len(listed.Capabilities) {
+				if _, ok := listed.Capabilities[j]["input_schema"]; ok && len(row.InputSchema) == 0 {
+					t.Errorf("%s step %d: row %s lists input_schema but the CLI decoded none", name, i, row.Name)
+				}
+				if _, ok := listed.Capabilities[j]["output_schema"]; ok && len(row.OutputSchema) == 0 {
+					t.Errorf("%s step %d: row %s lists output_schema but the CLI decoded none", name, i, row.Name)
+				}
 			}
 		}
 	}
@@ -261,7 +273,9 @@ func TestWireContractErrorCodesMatchCLIExitAndStatusTables(t *testing.T) {
 		api.CodeDomainError, api.CodeRateLimited, api.CodeConflict, api.CodeNotFound,
 		api.CodeOutputInvalid, api.CodeInternal, api.CodeGone,
 	}
+	named := map[string]bool{}
 	for _, code := range known {
+		named[code] = true
 		def, ok := codes[code]
 		if !ok {
 			t.Errorf("%s: the CLI names a code error-codes.json does not have", code)
@@ -269,6 +283,19 @@ func TestWireContractErrorCodesMatchCLIExitAndStatusTables(t *testing.T) {
 		}
 		if api.ExitCode(code) != def.CLIExit || api.HTTPStatus(code) != def.HTTPStatus {
 			t.Errorf("%s: CLI %d/%d, contract %d/%d", code, api.HTTPStatus(code), api.ExitCode(code), def.HTTPStatus, def.CLIExit)
+		}
+	}
+	// A code the CLI does not name has no local table row: the CLI must take the server's
+	// cli_exit and retryable from the envelope instead of its exit-1 fallback.
+	for code, def := range codes {
+		if named[code] {
+			continue
+		}
+		exit := def.CLIExit
+		env := api.ErrorEnvelope{Error: &api.ErrorBody{Code: code, CLIExit: &exit, Retryable: def.Retryable}}
+		se := api.ParseErrorEnvelope(env, def.HTTPStatus, nil)
+		if se == nil || se.ExitCode != def.CLIExit || se.HTTPStatus != def.HTTPStatus || se.Retryable != def.Retryable {
+			t.Errorf("%s: CLI maps the server envelope to %+v, contract %+v", code, se, def)
 		}
 	}
 }

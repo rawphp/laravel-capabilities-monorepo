@@ -43,31 +43,54 @@ it('happy: the synced wire v1 copy has every file of the v1 layout [RS-001]', fu
     foreach (['README.md', 'error-codes.json', 'reference-catalog.md', 'schema-vectors.json', 'schemas/php.json'] as $file) {
         expect(is_file($dir.'/'.$file))->toBeTrue($file);
     }
-    expect(glob($dir.'/cases/*.json'))->not->toBeEmpty()
-        ->and(is_file($dir.'/schemas/rust.json'))->toBeFalse();
+    expect(glob($dir.'/cases/*.json'))->not->toBeEmpty();
 });
 
-it('happy: ErrorCodeMap defaults equal error-codes.json code for code [RS-001]', function () {
-    $file = wireFixture('error-codes.json');
+/**
+ * Every difference between ErrorCodeMap's defaults and an error-codes.json document.
+ *
+ * @param  array<string, mixed>  $file
+ * @return list<string>
+ */
+function errorCodeDrift(array $file): array
+{
     $codes = ErrorCodeMap::codes();
-
-    expect(array_keys($file))->toBe($codes);
-    foreach ($codes as $code) {
-        expect($file[$code])->toBe([
+    $drift = [];
+    foreach (array_diff($codes, array_keys($file)) as $code) {
+        $drift[] = "{$code}: missing from error-codes.json";
+    }
+    foreach (array_diff(array_keys($file), $codes) as $code) {
+        $drift[] = "{$code}: not in ErrorCodeMap";
+    }
+    foreach (array_intersect($codes, array_keys($file)) as $code) {
+        $map = [
             'http_status' => ErrorCodeMap::httpStatus($code),
             'cli_exit' => ErrorCodeMap::cliExit($code),
             'retryable' => ErrorCodeMap::retryableDefault($code),
-        ], $code);
+        ];
+        if ($file[$code] !== $map) {
+            $drift[] = "{$code}: file ".json_encode($file[$code]).', map '.json_encode($map);
+        }
     }
+
+    return $drift;
+}
+
+it('happy: ErrorCodeMap defaults equal error-codes.json code for code [RS-001]', function () {
+    expect(errorCodeDrift(wireFixture('error-codes.json')))->toBe([]);
 });
 
 it('fail: a code missing from either side of error-codes.json is reported [RS-001]', function () {
     $file = wireFixture('error-codes.json');
     unset($file['conflict']);
     $file['made_up'] = ['http_status' => 418, 'cli_exit' => 1, 'retryable' => false];
+    $file['forbidden']['cli_exit'] = 5;
 
-    expect(array_values(array_diff(ErrorCodeMap::codes(), array_keys($file))))->toBe(['conflict'])
-        ->and(array_values(array_diff(array_keys($file), ErrorCodeMap::codes())))->toBe(['made_up']);
+    expect(errorCodeDrift($file))->toBe([
+        'conflict: missing from error-codes.json',
+        'made_up: not in ErrorCodeMap',
+        'forbidden: file {"http_status":403,"cli_exit":5,"retryable":false}, map {"http_status":403,"cli_exit":3,"retryable":false}',
+    ]);
 });
 
 it('happy: the emitted reference catalog schemas equal schemas/php.json [RS-012]', function () {

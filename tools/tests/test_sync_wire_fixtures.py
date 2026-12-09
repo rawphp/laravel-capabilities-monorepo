@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -82,10 +83,24 @@ class SyncWireFixturesTest(unittest.TestCase):
             root = Path(td)
             self._source(root)
             sync.sync(root)
-            (root / sync.CONSUMERS[1] / "cases/health.json").write_text("{}\n", encoding="utf-8")
+            copy = root / sync.CONSUMERS[1] / "cases/health.json"
+            copy.write_text("{}\n", encoding="utf-8")
             code, _, err = self._run("--check", "--root", str(root))
             self.assertEqual(code, 1)
             self.assertIn("differs cases/health.json", err)
+
+    def test_check_compares_content_not_size_or_mtime(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = self._source(root)
+            sync.sync(root)
+            original = src / "cases/health.json"
+            copy = root / sync.CONSUMERS[0] / "cases/health.json"
+            copy.write_text('{"name": "hEalth"}\n', encoding="utf-8")
+            stat = original.stat()
+            os.utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertEqual(copy.stat().st_size, stat.st_size)
+            self.assertEqual(sync.check(root), {sync.CONSUMERS[0]: ["differs cases/health.json"]})
 
     def test_check_fails_on_a_missing_or_extra_file(self):
         with tempfile.TemporaryDirectory() as td:

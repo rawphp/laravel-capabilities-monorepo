@@ -10,7 +10,10 @@ use Rawphp\Capabilities\Tests\Fixtures\WireContract\ReferenceCatalog;
 use Rawphp\Capabilities\Tests\Fixtures\WireContract\WireMatcher;
 use Rawphp\Capabilities\Tests\Fixtures\WireContract\WireReplay;
 
-const WIRE_V1_CASES = [
+// The 21 cases of the spec's "Cases (v1)" table plus invoke-revoked-no-replay (#171). A case
+// file added later replays without touching this list; this list only guards that none of
+// these goes missing.
+const WIRE_V1_REQUIRED_CASES = [
     'health',
     'list',
     'list-surface-filtered',
@@ -35,13 +38,11 @@ const WIRE_V1_CASES = [
     'invoke-revoked-no-replay',
 ];
 
-it('happy: the wire v1 fixture set has exactly the spec cases plus invoke-revoked-no-replay [RS-002]', function () {
+it('happy: the wire v1 fixture set has every spec case plus invoke-revoked-no-replay [RS-002]', function () {
     $names = array_keys(WireReplay::cases());
-    sort($names);
-    $want = WIRE_V1_CASES;
-    sort($want);
 
-    expect($names)->toBe($want);
+    expect(array_values(array_diff(WIRE_V1_REQUIRED_CASES, $names)))->toBe([])
+        ->and(count($names))->toBeGreaterThanOrEqual(22);
 });
 
 it('happy: every wire v1 case names itself and carries a one-line reason [RS-002]', function () {
@@ -57,7 +58,7 @@ it('happy: the PHP core replays wire v1 case', function (string $name) {
     $case = WireReplay::cases()[$name];
 
     expect((new WireReplay)->replay($case))->toBe([]);
-})->with(WIRE_V1_CASES);
+})->with(array_keys(WireReplay::cases()));
 
 it('happy: the PHP core replays every wire v1 case through the real registry and pipeline [RS-002]', function () {
     $failures = [];
@@ -102,15 +103,44 @@ it('edge: same_as_step reuses the earlier request and generates each key once pe
         'name' => 'keys',
         'given' => ['tokens' => ['a' => ['user' => 1, 'caller' => 'cli']]],
         'steps' => [
-            ['request' => ['method' => 'POST', 'path' => '/capabilities/ref-echo', 'token' => 'a', 'headers' => ['Idempotency-Key' => '{{key:k1}}'], 'body' => ['message' => 'one']], 'expect' => []],
+            ['request' => ['method' => 'POST', 'path' => '/capabilities/ref-echo', 'token' => 'a', 'headers' => ['Idempotency-Key' => '{{key:k1}}'], 'body' => ['message' => '{{key:k1}}']], 'expect' => []],
+            ['request' => ['same_as_step' => 0], 'expect' => []],
             ['request' => ['same_as_step' => 0, 'body' => ['message' => '{{key:k1}}']], 'expect' => []],
+            ['request' => ['same_as_step' => 0, 'body' => ['message' => '{{key:k2}}']], 'expect' => []],
         ],
     ]));
 
-    $recorded = (new WireReplay)->record($case);
+    $messages = array_map(fn (array $r) => $r['body']->data->message, (new WireReplay)->record($case));
 
-    expect($recorded[0]['body']->data->message)->toBe('one')
-        ->and($recorded[1]['body']->data->message)->toStartWith('wire-k1-');
+    expect($messages[0])->toStartWith('wire-k1-')
+        ->and($messages[1])->toBe($messages[0])
+        ->and($messages[2])->toBe($messages[0])
+        ->and($messages[3])->toStartWith('wire-k2-');
+});
+
+it('happy: the recorder prints the actual responses of a named case [RS-002]', function () {
+    $out = WireReplay::recordCase('invoke-forbidden');
+
+    expect($out)->toContain('"status": 403')
+        ->and($out)->toContain('"code": "forbidden"');
+});
+
+it('fail: the recorder refuses an unknown case name [RS-002]', function () {
+    WireReplay::recordCase('no-such-case');
+})->throws(RuntimeException::class, 'No wire v1 case named "no-such-case".');
+
+it('edge: two tokens of one user present two distinct credentials [RS-002]', function () {
+    $case = json_decode((string) json_encode([
+        'name' => 'tokens',
+        'given' => ['tokens' => ['a' => ['user' => 1, 'caller' => 'cli'], 'b' => ['user' => 1, 'caller' => 'cli']]],
+        'steps' => [],
+    ]));
+    $replay = new WireReplay;
+
+    expect($replay->credentialFor('a', $case->given->tokens)['credential'])
+        ->not->toBe($replay->credentialFor('b', $case->given->tokens)['credential'])
+        ->and($replay->credentialFor('a', $case->given->tokens)['user']->id)->toBe(1)
+        ->and($replay->credentialFor('b', $case->given->tokens)['user']->id)->toBe(1);
 });
 
 it('edge: same_as_step must name an earlier step [RS-002]', function () {
@@ -179,6 +209,16 @@ dataset('wire matcher', [
         ['data' => ['capabilities' => [['name' => 'a']]]],
         ['data' => ['capabilities' => 'a']],
         ['body.data.capabilities: expected a list'],
+    ],
+    'capabilities rows are subsets keyed on name' => [
+        ['data' => ['capabilities' => [['name' => 'a', 'input_schema' => '{{schema}}']]]],
+        ['data' => ['capabilities' => [['name' => 'a', 'input_schema' => ['type' => 'object'], 'x' => 1]]]],
+        [],
+    ],
+    'capabilities row missing a listed key fails' => [
+        ['data' => ['capabilities' => [['name' => 'a', 'input_schema' => '{{schema}}']]]],
+        ['data' => ['capabilities' => [['name' => 'a']]]],
+        ['body.data.capabilities[a].input_schema: missing'],
     ],
     'violations are a set keyed on field' => [
         ['error' => ['violations' => [['field' => 'b'], ['field' => 'a']]]],

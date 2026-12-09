@@ -1,6 +1,6 @@
 {
   "name": "invoke-idempotency-same-user-two-tokens",
-  "reason": "The key is scoped to the user, not the token: a second token of the same user replays.",
+  "reason": "The key is scoped to the user, not the token: a second token of the same user replays, and another user with the same key runs fresh.",
   "given": {
     "tokens": {
       "a": {
@@ -9,6 +9,10 @@
       },
       "b": {
         "user": 1,
+        "caller": "cli"
+      },
+      "c": {
+        "user": 2,
         "caller": "cli"
       }
     }
@@ -69,9 +73,27 @@
           }
         }
       }
+    },
+    {
+      "request": {
+        "same_as_step": 0,
+        "token": "c"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "count": 2
+          },
+          "meta": {
+            "idempotent_replay": false
+          }
+        }
+      }
     }
   ],
   "runs": {
-    "ref-create": 1
+    "ref-create": 2
   }
 }
