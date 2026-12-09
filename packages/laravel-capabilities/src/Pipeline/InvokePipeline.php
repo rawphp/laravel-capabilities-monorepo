@@ -154,6 +154,13 @@ final class InvokePipeline
                 return $this->results()->finishFailure($state, $early);
             }
 
+            // Authorize before the idempotency claim (D-005): a denied caller never
+            // receives a stored replay and never claims or burns an Idempotency-Key.
+            $early = $this->stageAuthorize($state, $forced);
+            if ($early !== null) {
+                return $this->results()->finishFailure($state, $early, auditDeny: true);
+            }
+
             $early = $this->stageIdempotencyLookup($state, $forced);
             if ($early !== null) {
                 // Replay is success-shaped; conflict/busy are failures.
@@ -169,11 +176,6 @@ final class InvokePipeline
                 }
 
                 return $this->results()->finishFailure($state, $early);
-            }
-
-            $early = $this->stageAuthorize($state, $forced);
-            if ($early !== null) {
-                return $this->results()->finishFailure($state, $early, auditDeny: true);
             }
 
             // Rate limit before approval so approval requests cannot flood the store/notifiers (D-013).
