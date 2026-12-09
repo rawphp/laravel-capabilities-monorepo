@@ -328,6 +328,51 @@ final class IdempotencyGuard
     }
 
     /**
+     * Settle the pending_approval row of an approved execution that failed before the
+     * lookup took ownership of it (a deny or throw at authorize, which runs first). Only
+     * the row this very approval opened is touched, so a live invoke, or one naming another
+     * approval, never writes a key it did not claim (D-005 §11 / D-006).
+     *
+     * @return bool whether the row was settled
+     */
+    public function settleApprovalRow(
+        CapabilityDefinition $definition,
+        CapabilityContext $context,
+        string $key,
+        string $approvalId,
+        CapabilityResult $result,
+    ): bool {
+        if (! $this->config->enabled || $this->store === null || $key === '' || $approvalId === '' || ! $definition->shouldUseIdempotency()) {
+            return false;
+        }
+
+        $actor = $context->actor();
+        $existing = $this->store->find(
+            $context->tenantId(),
+            ResolveActor::actorType($actor),
+            ResolveActor::actorId($actor),
+            $definition->name,
+            $key,
+        );
+        if ($existing === null
+            || $this->isExpired($existing)
+            || ($existing['status'] ?? null) !== 'pending_approval'
+            || (string) ($existing['approval_id'] ?? '') !== $approvalId
+        ) {
+            return false;
+        }
+
+        return $this->storeResult(
+            $definition,
+            $context,
+            $key,
+            (string) ($existing['request_hash'] ?? ''),
+            $result,
+            $approvalId,
+        );
+    }
+
+    /**
      * Drop a processing claim after wrap_run rolled the domain back, so a retry
      * can execute again. A stored failed row would replay forever (D-010).
      */

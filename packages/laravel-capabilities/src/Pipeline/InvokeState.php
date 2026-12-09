@@ -25,6 +25,13 @@ final class InvokeState
 
     public ?string $idempotencyKey = null;
 
+    /**
+     * The Idempotency-Key this request was sent with (or derived from its input), resolved
+     * before authorize. Audit and the approval-row settle read it; it never claims or writes
+     * a key on its own, unlike {@see $idempotencyKey}, which is set only by the lookup (D-005).
+     */
+    public ?string $requestedIdempotencyKey = null;
+
     public ?string $requestHash = null;
 
     public bool $idempotentReplay = false;

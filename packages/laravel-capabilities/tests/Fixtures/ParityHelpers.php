@@ -24,8 +24,8 @@ final class ParityHelpers
         PipelineStages::SERVER_ONLY_VALIDATE,
         PipelineStages::RESOLVE_ACTOR,
         PipelineStages::RESOLVE_SCOPE,
-        PipelineStages::IDEMPOTENCY_LOOKUP,
         PipelineStages::AUTHORIZE,
+        PipelineStages::IDEMPOTENCY_LOOKUP,
         PipelineStages::NEEDS_APPROVAL,
         PipelineStages::RATE_LIMIT,
     ];
