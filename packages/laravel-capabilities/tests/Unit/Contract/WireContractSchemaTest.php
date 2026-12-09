@@ -37,6 +37,16 @@ function wireSchemaVectors(): array
     return $rows;
 }
 
+it('happy: the synced wire v1 copy has every file of the v1 layout [RS-001]', function () {
+    $dir = WireReplay::fixtureDir();
+
+    foreach (['README.md', 'error-codes.json', 'reference-catalog.md', 'schema-vectors.json', 'schemas/php.json'] as $file) {
+        expect(is_file($dir.'/'.$file))->toBeTrue($file);
+    }
+    expect(glob($dir.'/cases/*.json'))->not->toBeEmpty()
+        ->and(is_file($dir.'/schemas/rust.json'))->toBeFalse();
+});
+
 it('happy: ErrorCodeMap defaults equal error-codes.json code for code [RS-001]', function () {
     $file = wireFixture('error-codes.json');
     $codes = ErrorCodeMap::codes();
