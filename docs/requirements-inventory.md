@@ -10,12 +10,12 @@ Policy: **unit tests only**, no DB, mocks/fakes, **≥95% coverage** when implem
 Scope: core, messaging, and CLI. The AI package (`packages/laravel-capabilities-ai`) has no
 inventory rows; its own unit suite and README define its behaviour.
 
-**Cases: 4998 total — 4998 implemented, 0 remaining**
+**Cases: 5020 total — 5020 implemented, 0 remaining**
 
-- happy: 2029
-- fail: 1737
-- edge: 977
-- go: 255
+- happy: 2039
+- fail: 1742
+- edge: 981
+- go: 258
 
 Regenerate scaffold (safe — does not wipe implemented tests):
 
@@ -2292,7 +2292,7 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 - [x] happy: pipeline position 06 is idempotency_lookup [PIPE-001]
 - [x] edge: stage idempotency_lookup runs after authorize [PIPE-001]
 - [x] happy: pipeline position 07 is rate_limit [PIPE-001]
-- [x] edge: stage rate_limit runs after authorize [PIPE-001]
+- [x] edge: stage rate_limit runs after idempotency_lookup [PIPE-001]
 - [x] happy: pipeline position 08 is needs_approval [PIPE-001]
 - [x] edge: stage needs_approval runs after rate_limit [PIPE-001]
 - [x] happy: pipeline position 09 is run [PIPE-001]
@@ -5123,6 +5123,31 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 - [x] happy: happy fail and edge kinds cover success denial and boundaries [COV]
 - [x] happy: go CLI unit tests use stable *_test.go names [COV]
 
+### `Contract/WireContractReplayTest.php` (11)
+
+- [x] happy: the wire v1 fixture set has exactly the spec cases plus invoke-revoked-no-replay [RS-002]
+- [x] happy: every wire v1 case names itself and carries a one-line reason [RS-002]
+- [x] happy: the PHP core replays every wire v1 case through the real registry and pipeline [RS-002]
+- [x] fail: invoke-forbidden never calls ref-forbidden run [RS-002]
+- [x] fail: invoke-revoked-no-replay denies the stored key and calls run once in total [RS-002]
+- [x] fail: a replay reports a status, body or run-count mismatch [RS-002]
+- [x] edge: same_as_step reuses the earlier request and generates each key once per case [RS-002]
+- [x] edge: same_as_step must name an earlier step [RS-002]
+- [x] edge: an unsupported method is refused by the replay harness [RS-002]
+- [x] edge: a case file that is not a JSON object is refused [RS-002]
+- [x] happy: the reference catalog registers the six reference capabilities [RS-002]
+
+### `Contract/WireContractSchemaTest.php` (8)
+
+- [x] happy: the synced wire v1 copy has every file of the v1 layout [RS-001]
+- [x] happy: ErrorCodeMap defaults equal error-codes.json code for code [RS-001]
+- [x] fail: a code missing from either side of error-codes.json is reported [RS-001]
+- [x] happy: the emitted reference catalog schemas equal schemas/php.json [RS-012]
+- [x] happy: every reference capability that takes input has accept and reject vectors [RS-012]
+- [x] happy: the ref-create vectors cover a null nullable, a nested object, a list and an invalid uuid [RS-012]
+- [x] happy: PHP validation gives each schema vector its marked verdict [RS-012]
+- [x] fail: PHP rejects the invalid uuid vector at the server [RS-012]
+
 ## Messaging (`packages/laravel-capabilities-messaging`)
 
 ### `Boot/DeferredEnvValidationTest.php` (8)
@@ -5794,3 +5819,9 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 - [x] TestDocssaylocalvalidatethenserver [D-016]
 - [x] TestDocssayidempotencyalwayssent [D-016]
 - [x] TestDocssayexitcodesstable [D-016]
+
+### `internal/api/wire_contract_test.go` (3)
+
+- [x] TestWireContractCasesDecodeWithCLIEnvelopeTypes [RS-002]
+- [x] TestWireContractErrorCodesMatchCLIExitAndStatusTables [RS-001]
+- [x] TestWireContractSchemaVectorsAgainstPHPSnapshot [RS-012]
