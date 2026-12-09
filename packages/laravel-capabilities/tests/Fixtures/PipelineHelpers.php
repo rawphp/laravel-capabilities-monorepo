@@ -60,7 +60,7 @@ final class PipelineHelpers
             validationConfig: array_merge(['validate_output' => true], $opts['validation'] ?? []),
             authorizer: $opts['authorizer'] ?? $fakes->authorizer,
             approvalStore: $fakes->approvals,
-            idempotencyStore: $fakes->idempotency,
+            idempotencyStore: isset($opts['idempotency_store_wrap']) ? $opts['idempotency_store_wrap']($fakes->idempotency) : $fakes->idempotency,
             auditWriter: $fakes->audit,
             rateLimiter: $opts['rate_limiter'] ?? $fakes->rateLimiter,
             serverRuleChecker: $serverRules instanceof ServerRuleChecker ? $serverRules : null,
