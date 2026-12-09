@@ -2,7 +2,8 @@
 
 The shared, versioned HTTP wire contract of the capability API (`RouteTable::API_VERSION` = 1).
 Every server that speaks the API is held to these files, and every client is checked against
-them. The PHP core (`rawphp/laravel-capabilities`) recorded them, and the Go CLI
+them. The PHP core (`rawphp/laravel-capabilities`) recorded them, the Rust crate
+(`laravel-capabilities`, in `packages/laravel-capabilities-rust/`) replays them, and the Go CLI
 (`rawphp/capabilities-cli`) decodes them.
 
 The editable copy lives at the monorepo root, in `contract/wire/v1/`. Each consumer package
@@ -12,6 +13,7 @@ keeps a synced copy so it stays self-contained after the package split:
 |---|---|
 | PHP core | `packages/laravel-capabilities/tests/Fixtures/wire/v1/` |
 | Go CLI | `packages/capabilities-cli/internal/api/testdata/wire/v1/` |
+| Rust crate | `packages/laravel-capabilities-rust/tests/fixtures/wire/v1/` |
 
 Edit only the root copy, then run `python3 tools/sync_wire_fixtures.py`. CI runs
 `python3 tools/sync_wire_fixtures.py --check` and fails when any copy differs.
@@ -25,6 +27,7 @@ contract/wire/v1/
   reference-catalog.md   # the reference capabilities every implementation defines for replay
   schema-vectors.json    # inputs per reference capability, each marked accept or reject
   schemas/php.json       # the reference catalog schemas PHP emits
+  schemas/rust.json      # the reference catalog schemas the Rust crate emits
   cases/*.json           # one file per case
 ```
 
@@ -110,7 +113,13 @@ The property that matters is: **the CLI never rejects an input the server would 
 - `schemas/php.json` holds the `input_schema` and `output_schema` PHP emits for each reference
   capability. The PHP unit test asserts the emitted catalog equals this snapshot, and that PHP's
   own validation gives every vector its marked verdict.
-- The Go unit test runs the CLI's local validator over `schemas/php.json`. Every `accept` vector
+- `schemas/rust.json` is the same snapshot for the Rust crate, which keeps the `schemars`
+  output as it is. Its `schemas` test asserts the emitted catalog equals the file and that every
+  vector gets its marked verdict. Regenerate it with
+  `WRITE_RUST_SCHEMAS=$PWD/contract/wire/v1/schemas/rust.json cargo test --manifest-path packages/laravel-capabilities-rust/Cargo.toml --test schemas`,
+  then run the sync tool.
+- The Go unit test runs the CLI's local validator over `schemas/php.json` and over
+  `schemas/rust.json`. Every `accept` vector
   must pass locally. A `reject` vector may pass locally, since the server catches it, and the
   test logs which ones the CLI catches.
 
