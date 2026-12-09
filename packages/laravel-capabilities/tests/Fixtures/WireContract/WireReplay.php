@@ -206,7 +206,7 @@ final class WireReplay
             : null;
 
         $context = new HttpRequestContext(...array_merge(
-            $this->credentials($request->token ?? null, $tokens),
+            $this->credentialFor($request->token ?? null, $tokens),
             [
                 'headers' => $headers,
                 'jsonBody' => is_array($body) ? $body : null,
@@ -228,12 +228,13 @@ final class WireReplay
     }
 
     /**
-     * A token named in `given.tokens` authenticates as its user with its caller. Any other
+     * A token named in `given.tokens` authenticates as its user with its caller, and carries
+     * its own token id, so two tokens of one user are two distinct credentials. Any other
      * token name, or none, is an unknown credential.
      *
      * @return array<string, mixed>
      */
-    private function credentials(?string $token, stdClass $tokens): array
+    public function credentialFor(?string $token, stdClass $tokens): array
     {
         $grant = $token !== null ? ($tokens->{$token} ?? null) : null;
         if (! $grant instanceof stdClass) {
@@ -253,7 +254,21 @@ final class WireReplay
             'authenticated' => true,
             'user' => $user,
             'authKind' => $cli ? HttpAuthGate::AUTH_CLI_TOKEN : HttpAuthGate::AUTH_API_TOKEN,
-            'credential' => ['token_abilities' => [$cli ? 'capabilities:cli' : 'capabilities:http']],
+            'credential' => [
+                'token_abilities' => [$cli ? 'capabilities:cli' : 'capabilities:http'],
+                'token_id' => 'wire-token-'.$token,
+            ],
         ];
+    }
+
+    /**
+     * Record a named case from this package's synced copy and return the actual responses
+     * as pretty JSON, to trim into the case's `expect` (README.md, "Adding a case").
+     */
+    public static function recordCase(string $name, ?string $dir = null): string
+    {
+        $case = self::cases($dir)[$name] ?? throw new RuntimeException(sprintf('No wire v1 case named "%s".', $name));
+
+        return (string) json_encode((new self)->record($case), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 }

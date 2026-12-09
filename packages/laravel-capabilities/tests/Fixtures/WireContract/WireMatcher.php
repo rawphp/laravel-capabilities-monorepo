@@ -10,8 +10,9 @@ use stdClass;
  * The contract/wire/v1 matcher rules (README.md, "Matcher rules"):
  *
  * - objects in `expect.body` are subsets: listed keys must match, others are ignored;
- * - `data.capabilities` is the exact set of `name` values;
- * - `violations` compare as a set keyed on `field`;
+ * - `data.capabilities` is the exact set of `name` values, and each listed row is a subset of
+ *   the actual row with the same `name`;
+ * - `violations` compare as a set keyed on `field`, each listed row a subset of its match;
  * - every other array matches element for element;
  * - `{{string}}` is any non-empty string, `{{schema}}` is any JSON object.
  */
@@ -78,10 +79,34 @@ final class WireMatcher
         }
         $want = self::column($expected, 'name');
         $got = self::column($actual, 'name');
+        if ($want !== $got) {
+            return ["{$path}: names ".json_encode($got).', expected '.json_encode($want)];
+        }
 
-        return $want === $got
-            ? []
-            : ["{$path}: names ".json_encode($got).', expected '.json_encode($want)];
+        return self::rowsByKey($expected, $actual, 'name', $path);
+    }
+
+    /**
+     * Once the key sets match, match each expected row as a subset of the actual row with the
+     * same key value.
+     *
+     * @param  array<int, mixed>  $expected
+     * @param  array<int, mixed>  $actual
+     * @return list<string>
+     */
+    private static function rowsByKey(array $expected, array $actual, string $key, string $path): array
+    {
+        $byKey = [];
+        foreach ($actual as $row) {
+            $byKey[(string) ($row->{$key} ?? '')] = $row;
+        }
+        $problems = [];
+        foreach ($expected as $row) {
+            $value = (string) ($row->{$key} ?? '');
+            $problems = array_merge($problems, self::match($row, $byKey[$value], "{$path}[{$value}]"));
+        }
+
+        return $problems;
     }
 
     /**
@@ -98,17 +123,7 @@ final class WireMatcher
             return ["{$path}: fields ".json_encode($got).', expected '.json_encode($want)];
         }
 
-        $byField = [];
-        foreach ($actual as $row) {
-            $byField[(string) ($row->field ?? '')] = $row;
-        }
-        $problems = [];
-        foreach ($expected as $row) {
-            $field = (string) ($row->field ?? '');
-            $problems = array_merge($problems, self::match($row, $byField[$field], "{$path}[{$field}]"));
-        }
-
-        return $problems;
+        return self::rowsByKey($expected, $actual, 'field', $path);
     }
 
     /**
