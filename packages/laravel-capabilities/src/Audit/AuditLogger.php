@@ -54,8 +54,10 @@ final class AuditLogger
                 ]
                 : null,
             'tenant_id' => $ctx?->tenantId(),
-            'idempotency' => $state->idempotencyKey,
-            'idempotency_key' => $state->idempotencyKey,
+            // A deny at authorize runs before the lookup sets the guard key, so fall back
+            // to the key the request was sent with: audit still links the attempt (D-005).
+            'idempotency' => $state->idempotencyKey ?? $state->requestedIdempotencyKey,
+            'idempotency_key' => $state->idempotencyKey ?? $state->requestedIdempotencyKey,
             'replay' => $state->idempotentReplay,
             'result' => $success
                 ? ['ok' => true, 'summary' => self::resultSummary($state->output)]

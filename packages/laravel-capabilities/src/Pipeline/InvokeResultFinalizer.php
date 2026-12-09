@@ -78,6 +78,8 @@ final class InvokeResultFinalizer
             if (! $state->hasStage(PipelineStages::STORE_IDEMPOTENCY)) {
                 $state->mark(PipelineStages::STORE_IDEMPOTENCY);
             }
+        } elseif (! $state->hasStage(PipelineStages::IDEMPOTENCY_LOOKUP)) {
+            $this->settleApprovalRow($state, $result);
         }
 
         if ($auditDeny || $afterRun || $outputInvalid) {
@@ -113,6 +115,31 @@ final class InvokeResultFinalizer
                     'stages' => $state->stages,
                 ]),
             ));
+    }
+
+    /**
+     * An approved execution denied (or failed) before the lookup ran never took ownership
+     * of its pending_approval row, so finish it here: the row becomes failed and retries
+     * replay the outcome, not an approval that has already been executed (D-005 §11).
+     */
+    private function settleApprovalRow(InvokeState $state, CapabilityResult $result): void
+    {
+        $executing = $state->options['executing_approval_id'] ?? null;
+        if ($result->ok || ! is_scalar($executing) || $state->context === null
+            || $state->requestedIdempotencyKey === null || $state->requestedIdempotencyKey === ''
+        ) {
+            return;
+        }
+
+        if ($this->idempotencyGuard->settleApprovalRow(
+            $state->definition,
+            $state->context,
+            $state->requestedIdempotencyKey,
+            (string) $executing,
+            $result,
+        ) && ! $state->hasStage(PipelineStages::STORE_IDEMPOTENCY)) {
+            $state->mark(PipelineStages::STORE_IDEMPOTENCY);
+        }
     }
 
     public function finishApprovalRequired(InvokeState $state, CapabilityResult $result): CapabilityResult

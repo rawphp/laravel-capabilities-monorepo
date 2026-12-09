@@ -156,6 +156,8 @@ final class InvokePipeline
 
             // Authorize before the idempotency claim (D-005): a denied caller never
             // receives a stored replay and never claims or burns an Idempotency-Key.
+            // The key is read first for audit and the approval-row settle only.
+            $state->requestedIdempotencyKey = $this->requestedIdempotencyKey($state);
             $early = $this->stageAuthorize($state, $forced);
             if ($early !== null) {
                 return $this->results()->finishFailure($state, $early, auditDeny: true);
@@ -529,15 +531,7 @@ final class InvokePipeline
             );
         }
 
-        $key = isset($state->options['idempotency_key'])
-            ? (string) $state->options['idempotency_key']
-            : null;
-        if ($key === '') {
-            $key = null;
-        }
-        if ($key === null) {
-            $key = IdempotencyKey::derive($state->definition->idempotencyKeyFields, $state->rawInput);
-        }
+        $key = $state->requestedIdempotencyKey ?? $this->requestedIdempotencyKey($state);
         $state->idempotencyKey = $key;
         // Hash the validated, defaults-applied input so omitted vs explicit-default
         // optional fields are the same request (D-005 canonical input JSON).
@@ -588,6 +582,22 @@ final class InvokePipeline
         }
 
         return null;
+    }
+
+    /**
+     * The Idempotency-Key the caller sent, else the one derived from the declared key
+     * fields of the raw input; null when neither applies (D-005).
+     */
+    private function requestedIdempotencyKey(InvokeState $state): ?string
+    {
+        $key = isset($state->options['idempotency_key'])
+            ? (string) $state->options['idempotency_key']
+            : null;
+        if ($key === '') {
+            $key = null;
+        }
+
+        return $key ?? IdempotencyKey::derive($state->definition->idempotencyKeyFields, $state->rawInput);
     }
 
     /**
