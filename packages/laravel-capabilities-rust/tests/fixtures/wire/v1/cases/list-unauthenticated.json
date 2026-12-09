@@ -1,0 +1,34 @@
+{
+  "name": "list-unauthenticated",
+  "reason": "An unknown token gets the unauthenticated envelope, not a framework 401 body.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities",
+        "token": "not-a-token"
+      },
+      "expect": {
+        "status": 401,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "unauthenticated",
+            "message": "{{string}}",
+            "http_status": 401,
+            "cli_exit": 3,
+            "retryable": false
+          }
+        }
+      }
+    }
+  ]
+}

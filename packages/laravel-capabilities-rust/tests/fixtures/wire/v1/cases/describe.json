@@ -1,0 +1,35 @@
+{
+  "name": "describe",
+  "reason": "Describe returns the capability with its input and output schemas.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities/ref-create",
+        "token": "a"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "name": "ref-create",
+            "input_schema": "{{schema}}",
+            "output_schema": "{{schema}}"
+          },
+          "meta": {
+            "caller": "cli"
+          }
+        }
+      }
+    }
+  ]
+}

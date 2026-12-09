@@ -7,6 +7,7 @@ keeps its own synced copy so it stays self-contained after the package split:
 
   packages/laravel-capabilities/tests/Fixtures/wire/v1/
   packages/capabilities-cli/internal/api/testdata/wire/v1/
+  packages/laravel-capabilities-rust/tests/fixtures/wire/v1/
 
 Usage:
   python3 tools/sync_wire_fixtures.py           # write every copy
@@ -29,6 +30,7 @@ SOURCE = Path("contract/wire/v1")
 CONSUMERS = (
     Path("packages/laravel-capabilities/tests/Fixtures/wire/v1"),
     Path("packages/capabilities-cli/internal/api/testdata/wire/v1"),
+    Path("packages/laravel-capabilities-rust/tests/fixtures/wire/v1"),
 )
 
 
