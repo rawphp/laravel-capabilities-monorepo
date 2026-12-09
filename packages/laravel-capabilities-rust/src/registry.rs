@@ -6,7 +6,7 @@ use std::sync::Arc;
 use jsonschema::Validator;
 use serde_json::{Map, Value, json};
 
-use crate::capability::{Actor, Capability, Handler, Typed};
+use crate::capability::{Actor, Capability, ErasedCapability, Typed};
 use crate::error::{BootError, Violation};
 use crate::schema;
 use crate::surface::Surfaces;
@@ -44,7 +44,7 @@ struct Pending<U> {
     surfaces: Surfaces,
     input_schema: Value,
     output_schema: Value,
-    handler: Arc<dyn Handler<U>>,
+    handler: Arc<dyn ErasedCapability<U>>,
 }
 
 impl<U> Clone for Pending<U> {
@@ -167,7 +167,7 @@ pub struct CapabilityEntry<U> {
     output_schema: Value,
     input_validator: Validator,
     output_validator: Validator,
-    pub(crate) handler: Arc<dyn Handler<U>>,
+    pub(crate) handler: Arc<dyn ErasedCapability<U>>,
 }
 
 impl<U> CapabilityEntry<U> {

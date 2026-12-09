@@ -117,7 +117,7 @@ pub(crate) struct Prepared {
 }
 
 /// The registry's view of a capability, with its types erased.
-pub(crate) trait Handler<U>: Send + Sync {
+pub(crate) trait ErasedCapability<U>: Send + Sync {
     /// Deserialize the validated input and run `authorize`.
     fn prepare<'a>(
         &'a self,
@@ -135,7 +135,7 @@ pub(crate) trait Handler<U>: Send + Sync {
 
 pub(crate) struct Typed<C>(pub(crate) C);
 
-impl<U: Actor, C: Capability<U>> Handler<U> for Typed<C> {
+impl<U: Actor, C: Capability<U>> ErasedCapability<U> for Typed<C> {
     fn prepare<'a>(
         &'a self,
         cx: &'a Invocation<U>,
