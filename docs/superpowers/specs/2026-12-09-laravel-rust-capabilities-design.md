@@ -164,9 +164,9 @@ Cases are recorded from the PHP core, trimmed to the subset rules, and reviewed 
 
 A breaking change to a pinned field bumps `RouteTable::API_VERSION` and creates `contract/wire/v2/`. The Go CLI's `APIVersion` follows.
 
-### Where Rust deliberately differs from PHP today
+### Authorize before the idempotency claim (PHP matches Rust since #171)
 
-Verified in `PipelineStages::ordered()`: PHP runs the idempotency lookup **before** `authorize`, so a stored result can be replayed to a caller who would now be denied. Rust authorizes first and claims after (below). A caller whose access was revoked must get `forbidden`, not a replay. No v1 case pins either behaviour. Phase 1 files a separate PHP issue to move authorize ahead of the idempotency claim, and the case lands when that issue does.
+When this design was written, `PipelineStages::ordered()` ran the PHP idempotency lookup **before** `authorize`, so a stored result could be replayed to a caller who would now be denied. Since #171 PHP authorizes before the idempotency claim, as Rust does (below): a caller whose access was revoked gets `forbidden`, not a replay, in both. No v1 case pins the behaviour yet; the case lands with the shared wire fixture.
 
 ## Rust design
 
@@ -284,7 +284,7 @@ HTTP, `CapabilityBus<U>::invoke` and `laravel capabilities:run` are **one pipeli
 
 Outcomes from `run` and output validation (`domain_error`, `output_invalid`) are stored on the claimed row before the envelope is built, the same as a success.
 
-Nothing before `run` calls `run` on failure. The order up to validation matches PHP (`CapabilityRegistry::invoke` checks name, then surface, then runs the pipeline). Authorize before the idempotency claim is the deliberate difference described above.
+Nothing before `run` calls `run` on failure. The order up to validation matches PHP (`CapabilityRegistry::invoke` checks name, then surface, then runs the pipeline). Authorize runs before the idempotency claim, which PHP also does since #171.
 
 ### Idempotency (D-005)
 

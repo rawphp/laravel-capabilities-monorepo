@@ -19,7 +19,10 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   revoked permission can no longer replay an earlier outcome. A denied request no longer
   claims, stores or consumes an `Idempotency-Key`, so retrying the key after access is
   granted runs the capability instead of replaying `forbidden`. Replays of an allowed
-  caller are unchanged and still spend rate limits (D-013).
+  caller are unchanged and still spend rate limits (D-013). An approved run that is denied
+  at execution still settles its `pending_approval` row as `failed`, so retries replay
+  `forbidden` (D-005 §11), and the audit row of a denied request still records the
+  `Idempotency-Key` it was sent with.
 
 ## [0.12.0] - 2026-11-11
 
