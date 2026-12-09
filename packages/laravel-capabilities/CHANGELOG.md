@@ -11,6 +11,16 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+### Fixed
+
+- **Security: `authorize` now runs before the idempotency lookup and claim (D-005).** The
+  pipeline order is `resolve_scope → authorize → idempotency_lookup → rate_limit`. A caller
+  who is denied gets `forbidden` even when the same key already has a stored result, so a
+  revoked permission can no longer replay an earlier outcome. A denied request no longer
+  claims, stores or consumes an `Idempotency-Key`, so retrying the key after access is
+  granted runs the capability instead of replaying `forbidden`. Replays of an allowed
+  caller are unchanged and still spend rate limits (D-013).
+
 ## [0.12.0] - 2026-11-11
 
 No changes.

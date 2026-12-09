@@ -958,8 +958,8 @@ raw JSON + optional Idempotency-Key
   → hydrate CreateInvoiceInput DTO
   → server-only validation (exists, …)
   → resolve actor / scope (D-002, D-003)
-  → idempotency lookup (D-005)
   → authorize(DTO)       → host Authorizer gate, then the capability's own rule (D-017)
+  → idempotency lookup (D-005) — after authorize, so a denied caller never claims a key or gets a stored replay
   → rate limit check (D-013) — before approval, so approval requests are budgeted too
   → needsApproval(DTO)?  → maybe pending + CapabilityApprovalRequested event
   → run(DTO)             → domain owns its transaction (D-010)
@@ -2258,7 +2258,7 @@ This is table stakes for any agent-driven mutation bus.
 
 ### Decision
 
-Support an optional **idempotency key** on invoke and on approval accept. When present, the server stores `(scope, actor, capability, key) → outcome` with a TTL and replays the outcome on repeat.
+Support an optional **idempotency key** on invoke and on approval accept. When present, the server stores `(scope, actor, capability, key) → outcome` with a TTL and replays the outcome on repeat. Authorize runs before the idempotency lookup: a denied request never claims a key and never receives a stored result.
 
 #### Wire format
 
