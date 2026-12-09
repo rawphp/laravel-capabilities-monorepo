@@ -77,7 +77,7 @@ class SyncWireFixturesTest(unittest.TestCase):
             sync.sync(root)
             code, out, _ = self._run("--check", "--root", str(root))
             self.assertEqual(code, 0)
-            self.assertIn("2 copies match", out)
+            self.assertIn("3 copies match", out)
 
     def test_check_fails_when_a_copy_differs(self):
         with tempfile.TemporaryDirectory() as td:
