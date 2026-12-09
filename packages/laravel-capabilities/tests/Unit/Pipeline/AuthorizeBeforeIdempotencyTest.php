@@ -227,6 +227,75 @@ it('happy: the audit row of a denied invoke still carries the Idempotency-Key it
         ->and($spy()->calls)->toBe([]);
 });
 
+it('edge: an approved run that settled its row is never overwritten by a later denied execution of that approval [D-005 §11]', function () {
+    $allow = true;
+    [$h, $spy] = authorizeFirstHarness($allow);
+    $options = PipelineHelpers::options('http', ['idempotency_key' => 'k8', 'needs_approval' => true]);
+    $approver = PipelineHelpers::userActor(7);
+    $approver->tenant_id = 't-1';
+
+    $pending = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), $options);
+    $h['registry']->approvals()->accept((string) $pending->approvalId(), $approver);
+    $completed = $spy()->inner->find('t-1', 'user', '7', $h['name'], 'k8');
+
+    $allow = false;
+    $again = $h['registry']->executeApproval($h['fakes']->approvals->find((string) $pending->approvalId()));
+
+    expect($completed['status'])->toBe('completed')
+        ->and($completed['approval_id'])->toBe($pending->approvalId())
+        ->and($again->errorCode())->toBe('forbidden')
+        ->and($spy()->inner->find('t-1', 'user', '7', $h['name'], 'k8'))->toBe($completed)
+        ->and($h['runCount']->value)->toBe(1);
+});
+
+it('fail: an approved run whose authorize throws settles its pending_approval row as internal [D-005 §11 / L-009]', function () {
+    $throw = false;
+    $spy = null;
+    $h = PipelineHelpers::harness([
+        'authorize_cb' => function () use (&$throw) {
+            if ($throw) {
+                throw new RuntimeException('policy store down');
+            }
+
+            return true;
+        },
+        'idempotency_store_wrap' => function (IdempotencyStore $store) use (&$spy) {
+            return $spy = idempotencySpy($store);
+        },
+    ]);
+    $options = PipelineHelpers::options('http', ['idempotency_key' => 'k9', 'needs_approval' => true]);
+    $approver = PipelineHelpers::userActor(7);
+    $approver->tenant_id = 't-1';
+
+    $pending = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), $options);
+    $throw = true;
+    $accepted = $h['registry']->approvals()->accept((string) $pending->approvalId(), $approver);
+    $row = $spy->inner->find('t-1', 'user', '7', $h['name'], 'k9');
+
+    expect($accepted->errorCode())->toBe('internal')
+        ->and($row['status'])->toBe('failed')
+        ->and($row['result_json']['error']['code'])->toBe('internal')
+        ->and($h['runCount']->value)->toBe(0);
+});
+
+it('edge: a denied invoke sent with a malformed Idempotency-Key writes no key to its audit row [D-005 / D-010]', function () {
+    $allow = false;
+    [$h, $spy] = authorizeFirstHarness($allow);
+
+    $h['registry']->invoke(
+        $h['name'],
+        PipelineHelpers::validInput(),
+        PipelineHelpers::options('http', ['idempotency_key' => "bad key\nforged: line"]),
+    );
+    $entries = $h['fakes']->audit->all();
+    $deny = end($entries);
+
+    expect($deny['result']['code'])->toBe('forbidden')
+        ->and($deny['idempotency_key'])->toBeNull()
+        ->and($deny['idempotency'])->toBeNull()
+        ->and($spy()->calls)->toBe([]);
+});
+
 it('happy: an allowed caller resending the same key still gets the stored result, and the replay is rate limited [D-005 / D-013]', function () {
     $allow = true;
     [$h, $spy] = authorizeFirstHarness($allow);

@@ -156,8 +156,10 @@ final class InvokePipeline
 
             // Authorize before the idempotency claim (D-005): a denied caller never
             // receives a stored replay and never claims or burns an Idempotency-Key.
-            // The key is read first for audit and the approval-row settle only.
-            $state->requestedIdempotencyKey = $this->requestedIdempotencyKey($state);
+            // The key is read first for audit and the approval-row settle only; a malformed
+            // key is left out, since the policy that rejects it runs after authorize.
+            $requested = $this->requestedIdempotencyKey($state);
+            $state->requestedIdempotencyKey = $requested !== null && IdempotencyKey::isValid($requested) ? $requested : null;
             $early = $this->stageAuthorize($state, $forced);
             if ($early !== null) {
                 return $this->results()->finishFailure($state, $early, auditDeny: true);
