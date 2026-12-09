@@ -1,0 +1,56 @@
+{
+  "name": "list-include-schemas",
+  "reason": "include_schemas=1 adds input_schema and output_schema to every row.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities?include_schemas=1",
+        "token": "a"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "capabilities": [
+              {
+                "name": "ref-echo",
+                "input_schema": "{{schema}}",
+                "output_schema": "{{schema}}"
+              },
+              {
+                "name": "ref-create",
+                "input_schema": "{{schema}}",
+                "output_schema": "{{schema}}"
+              },
+              {
+                "name": "ref-forbidden",
+                "input_schema": "{{schema}}",
+                "output_schema": "{{schema}}"
+              },
+              {
+                "name": "ref-domain-error",
+                "input_schema": "{{schema}}",
+                "output_schema": "{{schema}}"
+              },
+              {
+                "name": "ref-bad-output",
+                "input_schema": "{{schema}}",
+                "output_schema": "{{schema}}"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

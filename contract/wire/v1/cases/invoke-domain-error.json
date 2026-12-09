@@ -1,0 +1,40 @@
+{
+  "name": "invoke-domain-error",
+  "reason": "A domain failure from run is domain_error with status 422 and exit 5.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/capabilities/ref-domain-error",
+        "token": "a",
+        "body": {
+          "message": "hello"
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "domain_error",
+            "message": "{{string}}",
+            "http_status": 422,
+            "cli_exit": 5,
+            "retryable": false
+          }
+        }
+      }
+    }
+  ],
+  "runs": {
+    "ref-domain-error": 1
+  }
+}

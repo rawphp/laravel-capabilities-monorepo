@@ -1,0 +1,91 @@
+{
+  "name": "list-surface-filtered",
+  "reason": "The list is filtered by the credential's surface: http sees ref-http-only, cli does not.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      },
+      "h": {
+        "user": 1,
+        "caller": "http"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities",
+        "token": "h"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "capabilities": [
+              {
+                "name": "ref-echo"
+              },
+              {
+                "name": "ref-create"
+              },
+              {
+                "name": "ref-http-only"
+              },
+              {
+                "name": "ref-forbidden"
+              },
+              {
+                "name": "ref-domain-error"
+              },
+              {
+                "name": "ref-bad-output"
+              }
+            ]
+          },
+          "meta": {
+            "caller": "http"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities",
+        "token": "a"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "capabilities": [
+              {
+                "name": "ref-echo"
+              },
+              {
+                "name": "ref-create"
+              },
+              {
+                "name": "ref-forbidden"
+              },
+              {
+                "name": "ref-domain-error"
+              },
+              {
+                "name": "ref-bad-output"
+              }
+            ]
+          },
+          "meta": {
+            "caller": "cli"
+          }
+        }
+      }
+    }
+  ]
+}
