@@ -1,0 +1,27 @@
+[package]
+name = "laravel-capabilities"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Capability registry and the v1 capability API for Laravel for Rust apps."
+publish = false
+
+[lib]
+name = "laravel_capabilities"
+path = "src/lib.rs"
+
+[dependencies]
+laravel-rust = { version = "=0.3.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1.2", features = ["uuid1"] }
+jsonschema = { version = "0.65", default-features = false }
+sha2 = "0.11"
+rand = "0.9"
+uuid = { version = "1", features = ["serde"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+trybuild = "1"
