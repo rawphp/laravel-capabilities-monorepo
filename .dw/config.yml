@@ -11,6 +11,7 @@ gates:
 # Read by the /factory skill and softfac. One GitHub issue in, one draft pull request out.
 # Same three PHP gates as .github/workflows/tests.yml and scripts/release.sh (coverage floors stay in CI).
 factory:
+  review_gate: true
   instructors: [tomkaczocha, rawphp]
   base: main
   provision:
