@@ -119,6 +119,7 @@ it('fail: a revoked caller resending a completed key gets forbidden, not the sto
         ->and($rowBefore['status'])->toBe('completed')
         ->and($second->isOk())->toBeFalse()
         ->and($second->errorCode())->toBe('forbidden')
+        ->and($second->error['http_status'])->toBe(403)
         ->and($second->meta['idempotent_replay'] ?? false)->toBeFalse()
         ->and(idempotencyRow($spy(), 'k1'))->toBe($rowBefore)
         ->and($spy()->calls)->toBe($callsBefore)
