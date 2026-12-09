@@ -65,31 +65,31 @@ it('edge: stage resolve_scope runs after resolve_actor [PIPE-001]', function () 
     expect($a)->not->toBeFalse()->and($b)->not->toBeFalse()->and($b)->toBeGreaterThan($a);
 });
 
-it('happy: pipeline position 05 is idempotency_lookup [PIPE-001]', function () {
-    expect(PipelineStages::ordered()[5])->toBe(PipelineStages::IDEMPOTENCY_LOOKUP);
+it('happy: pipeline position 05 is authorize [PIPE-001]', function () {
+    expect(PipelineStages::ordered()[5])->toBe(PipelineStages::AUTHORIZE);
 });
 
-it('edge: stage idempotency_lookup runs after resolve_scope [PIPE-001]', function () {
+it('edge: stage authorize runs after resolve_scope [PIPE-001]', function () {
     $h = PipelineHelpers::harness(['allowSystemCallers' => true]);
     $result = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), PipelineHelpers::options('http', ['idempotency_key' => 'ord-5']));
     expect($result->isOk())->toBeTrue();
     $stages = $h['registry']->lastStages();
     $a = array_search('resolve_scope', $stages, true);
-    $b = array_search('idempotency_lookup', $stages, true);
+    $b = array_search('authorize', $stages, true);
     expect($a)->not->toBeFalse()->and($b)->not->toBeFalse()->and($b)->toBeGreaterThan($a);
 });
 
-it('happy: pipeline position 06 is authorize [PIPE-001]', function () {
-    expect(PipelineStages::ordered()[6])->toBe(PipelineStages::AUTHORIZE);
+it('happy: pipeline position 06 is idempotency_lookup [PIPE-001]', function () {
+    expect(PipelineStages::ordered()[6])->toBe(PipelineStages::IDEMPOTENCY_LOOKUP);
 });
 
-it('edge: stage authorize runs after idempotency_lookup [PIPE-001]', function () {
+it('edge: stage idempotency_lookup runs after authorize [PIPE-001]', function () {
     $h = PipelineHelpers::harness(['allowSystemCallers' => true]);
     $result = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), PipelineHelpers::options('http', ['idempotency_key' => 'ord-6']));
     expect($result->isOk())->toBeTrue();
     $stages = $h['registry']->lastStages();
-    $a = array_search('idempotency_lookup', $stages, true);
-    $b = array_search('authorize', $stages, true);
+    $a = array_search('authorize', $stages, true);
+    $b = array_search('idempotency_lookup', $stages, true);
     expect($a)->not->toBeFalse()->and($b)->not->toBeFalse()->and($b)->toBeGreaterThan($a);
 });
 

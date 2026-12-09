@@ -72,13 +72,38 @@ it('fail: an exception thrown by authorize() is reported and returned as a gener
 it('happy: a claimed idempotency key is released as a stored failure, so a retry replays instead of busy [L-009 / D-005]', function () {
     outerCatchReporter();
     $throw = true;
-    $h = PipelineHelpers::harness(['authorize_cb' => function () use (&$throw) {
-        if ($throw) {
-            throw new LogicException('transient');
+    // Authorize runs before the claim now, so a stage after the claim throws instead.
+    $limiter = new class($throw) implements RateLimiter
+    {
+        public function __construct(public bool &$throw) {}
+
+        public function tooManyAttempts(string $key, int $maxAttempts): bool
+        {
+            if ($this->throw) {
+                throw new LogicException('transient');
+            }
+
+            return false;
         }
 
-        return true;
-    }]);
+        public function hit(string $key, int $decaySeconds = 60): int
+        {
+            return 1;
+        }
+
+        public function remaining(string $key, int $maxAttempts): int
+        {
+            return $maxAttempts;
+        }
+
+        public function availableIn(string $key): int
+        {
+            return 0;
+        }
+
+        public function clear(string $key): void {}
+    };
+    $h = PipelineHelpers::harness(['rate_limiter' => $limiter]);
     $options = PipelineHelpers::options('http', ['idempotency_key' => 'idem-outer-1']);
 
     $first = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), $options);
@@ -155,9 +180,32 @@ it('edge: when the failure finish itself throws, the caller still gets the inter
             return $this->inner->update($tenantId, $actorType, $actorId, $capabilityName, $key, $attributes);
         }
     };
-    $h = PipelineHelpers::harness(['authorize_cb' => function () {
-        throw new RuntimeException('boom');
-    }]);
+    // Authorize runs before the claim now, so a stage after the claim throws instead.
+    $limiter = new class implements RateLimiter
+    {
+        public function tooManyAttempts(string $key, int $maxAttempts): bool
+        {
+            throw new RuntimeException('boom');
+        }
+
+        public function hit(string $key, int $decaySeconds = 60): int
+        {
+            return 1;
+        }
+
+        public function remaining(string $key, int $maxAttempts): int
+        {
+            return $maxAttempts;
+        }
+
+        public function availableIn(string $key): int
+        {
+            return 0;
+        }
+
+        public function clear(string $key): void {}
+    };
+    $h = PipelineHelpers::harness(['rate_limiter' => $limiter]);
     $h['registry']->withIdempotencyStore($store);
 
     $result = $h['registry']->invoke(
