@@ -26,17 +26,34 @@ async fn every_wire_case_replays_through_api_handle() {
         .filter(|name| name.ends_with(".json"))
         .collect();
     names.sort();
-    assert!(names.len() >= 22, "expected every v1 case, found {}", names.len());
+    assert!(
+        names.len() >= 22,
+        "expected every v1 case, found {}",
+        names.len()
+    );
 
     let mut failures = Vec::new();
     for file in &names {
         let case = read_fixture(&format!("cases/{file}"));
         let name = case["name"].as_str().unwrap_or_default();
-        assert_eq!(format!("{name}.json"), *file, "a case file is named after its case");
-        failures.extend(replay(&case).await.into_iter().map(|e| format!("{name}: {e}")));
+        assert_eq!(
+            format!("{name}.json"),
+            *file,
+            "a case file is named after its case"
+        );
+        failures.extend(
+            replay(&case)
+                .await
+                .into_iter()
+                .map(|e| format!("{name}: {e}")),
+        );
     }
 
-    assert!(failures.is_empty(), "wire cases failed:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "wire cases failed:\n{}",
+        failures.join("\n")
+    );
 }
 
 async fn replay(case: &Value) -> Vec<String> {
@@ -55,27 +72,35 @@ async fn replay(case: &Value) -> Vec<String> {
     let mut sent: Vec<Map<String, Value>> = Vec::new();
     let mut errors = Vec::new();
 
-    for (index, step) in case["steps"].as_array().expect("a case has steps").iter().enumerate() {
+    for (index, step) in case["steps"]
+        .as_array()
+        .expect("a case has steps")
+        .iter()
+        .enumerate()
+    {
         if let Some(names) = step["before"]["deny_authorize"].as_array() {
             for name in names {
                 h.probe.deny(name.as_str().unwrap_or_default());
             }
         }
 
-        let request = resolve_request(step["request"].as_object().expect("a step has a request"), &sent);
+        let request = resolve_request(
+            step["request"].as_object().expect("a step has a request"),
+            &sent,
+        );
         sent.push(request.clone());
         let request = substitute(&Value::Object(request), &case_name, &mut keys);
 
         let response = h.api.handle(to_api_request(&request, &tokens)).await;
 
         let expect = &step["expect"];
-        if let Some(status) = expect["status"].as_u64() {
-            if u64::from(response.status) != status {
-                errors.push(format!(
-                    "step {index}: status {} != {status}; body {}",
-                    response.status, response.body
-                ));
-            }
+        if let Some(status) = expect["status"].as_u64()
+            && u64::from(response.status) != status
+        {
+            errors.push(format!(
+                "step {index}: status {} != {status}; body {}",
+                response.status, response.body
+            ));
         }
         if !expect["body"].is_null() {
             for e in match_body(&expect["body"], &response.body) {
@@ -110,7 +135,10 @@ fn unknown_runs(h: &Harness) -> Vec<String> {
 }
 
 /// `same_as_step` repeats an earlier request; any other field next to it replaces that field.
-fn resolve_request(request: &Map<String, Value>, sent: &[Map<String, Value>]) -> Map<String, Value> {
+fn resolve_request(
+    request: &Map<String, Value>,
+    sent: &[Map<String, Value>],
+) -> Map<String, Value> {
     let Some(base) = request.get("same_as_step").and_then(Value::as_u64) else {
         return request.clone();
     };
@@ -126,7 +154,10 @@ fn resolve_request(request: &Map<String, Value>, sent: &[Map<String, Value>]) ->
 /// `{{key:NAME}}` is generated once per case and reused by every step that names it.
 fn substitute(value: &Value, case: &str, keys: &mut HashMap<String, String>) -> Value {
     match value {
-        Value::String(s) => match s.strip_prefix("{{key:").and_then(|rest| rest.strip_suffix("}}")) {
+        Value::String(s) => match s
+            .strip_prefix("{{key:")
+            .and_then(|rest| rest.strip_suffix("}}"))
+        {
             Some(name) => {
                 let next = keys.len();
                 let key = keys
@@ -136,7 +167,9 @@ fn substitute(value: &Value, case: &str, keys: &mut HashMap<String, String>) -> 
             }
             None => value.clone(),
         },
-        Value::Array(items) => Value::Array(items.iter().map(|v| substitute(v, case, keys)).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| substitute(v, case, keys)).collect())
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
@@ -154,7 +187,10 @@ fn to_api_request(request: &Value, tokens: &HashMap<String, String>) -> ApiReque
     let path = request["path"].as_str().expect("a request has a path");
     let mut api = ApiRequest::new(method, path);
     if let Some(token) = request["token"].as_str() {
-        let credential = tokens.get(token).cloned().unwrap_or_else(|| token.to_string());
+        let credential = tokens
+            .get(token)
+            .cloned()
+            .unwrap_or_else(|| token.to_string());
         api = api.with_bearer(&credential);
     }
     if let Some(headers) = request["headers"].as_object() {

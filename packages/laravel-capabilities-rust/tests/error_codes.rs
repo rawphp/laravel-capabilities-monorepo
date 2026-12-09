@@ -9,14 +9,33 @@ fn error_code_map_equals_the_wire_file() {
     let file = common::read_fixture("error-codes.json");
     let file = file.as_object().expect("error-codes.json is an object");
 
-    assert_eq!(ErrorCode::ALL.len(), file.len(), "the map and the file name the same codes");
+    assert_eq!(
+        ErrorCode::ALL.len(),
+        file.len(),
+        "the map and the file name the same codes"
+    );
     for code in ErrorCode::ALL {
         let row = file
             .get(code.as_str())
             .unwrap_or_else(|| panic!("{} is not in error-codes.json", code.as_str()));
-        assert_eq!(u64::from(code.http_status()), row["http_status"], "{} http_status", code.as_str());
-        assert_eq!(u64::from(code.cli_exit()), row["cli_exit"], "{} cli_exit", code.as_str());
-        assert_eq!(code.retryable(), row["retryable"], "{} retryable", code.as_str());
+        assert_eq!(
+            u64::from(code.http_status()),
+            row["http_status"],
+            "{} http_status",
+            code.as_str()
+        );
+        assert_eq!(
+            u64::from(code.cli_exit()),
+            row["cli_exit"],
+            "{} cli_exit",
+            code.as_str()
+        );
+        assert_eq!(
+            code.retryable(),
+            row["retryable"],
+            "{} retryable",
+            code.as_str()
+        );
     }
 }
 
@@ -56,16 +75,21 @@ fn domain_errors_are_limited_to_the_d018_codes() {
     let missing = DomainError::not_found("No such invoice.");
     assert_eq!(missing.code(), ErrorCode::NotFound);
     assert_eq!(missing.http_status(), 404);
-    assert_eq!(missing.clone().with_conflict_status().http_status(), 404, "only domain_error may move to 409");
+    assert_eq!(
+        missing.clone().with_conflict_status().http_status(),
+        404,
+        "only domain_error may move to 409"
+    );
 
     let conflict = DomainError::conflict("Version mismatch.");
     assert_eq!(conflict.code(), ErrorCode::Conflict);
     assert_eq!(conflict.http_status(), 409);
 
-    let with = DomainError::new("Bad lines.").with_violations(vec![laravel_capabilities::Violation::new(
-        "lines.0.amount",
-        "too large",
-    )]);
+    let with =
+        DomainError::new("Bad lines.").with_violations(vec![laravel_capabilities::Violation::new(
+            "lines.0.amount",
+            "too large",
+        )]);
     assert_eq!(with.violations()[0].field, "lines.0.amount");
     assert_eq!(with.to_string(), "domain_error: Bad lines.");
 

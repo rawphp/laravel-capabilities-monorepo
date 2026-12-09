@@ -5,9 +5,13 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{CountOutput, MessageInput, Probe, RefEcho, User, reference_builder, reference_config};
+use common::{
+    CountOutput, MessageInput, Probe, RefEcho, User, reference_builder, reference_config,
+};
 use laravel_capabilities::prelude::*;
-use laravel_capabilities::{BootError, CapabilitiesServiceProvider, RegistryBuilder, RegistryConfig};
+use laravel_capabilities::{
+    BootError, CapabilitiesServiceProvider, RegistryBuilder, RegistryConfig,
+};
 
 macro_rules! named {
     ($ty:ident, $name:expr) => {
@@ -23,7 +27,11 @@ macro_rules! named {
                 Decision::Allow
             }
 
-            async fn run(&self, _: &Invocation<User>, _: MessageInput) -> Result<CountOutput, DomainError> {
+            async fn run(
+                &self,
+                _: &Invocation<User>,
+                _: MessageInput,
+            ) -> Result<CountOutput, DomainError> {
                 Ok(CountOutput { count: 1 })
             }
         }
@@ -48,10 +56,19 @@ fn probe() -> Arc<Probe> {
 
 #[test]
 fn the_reference_catalog_boots_in_registration_order() {
-    let registry = reference_builder(&probe()).build(&reference_config()).unwrap();
+    let registry = reference_builder(&probe())
+        .build(&reference_config())
+        .unwrap();
     assert_eq!(
         registry.names(),
-        ["ref-echo", "ref-create", "ref-http-only", "ref-forbidden", "ref-domain-error", "ref-bad-output"]
+        [
+            "ref-echo",
+            "ref-create",
+            "ref-http-only",
+            "ref-forbidden",
+            "ref-domain-error",
+            "ref-bad-output"
+        ]
     );
     assert_eq!(registry.len(), 6);
     assert!(!registry.is_empty());
@@ -72,7 +89,10 @@ fn a_duplicate_name_fails_boot() {
         .err()
         .unwrap();
     assert_eq!(error, BootError::DuplicateName("ref-echo".to_string()));
-    assert_eq!(error.to_string(), "capability \"ref-echo\" is registered twice");
+    assert_eq!(
+        error.to_string(),
+        "capability \"ref-echo\" is registered twice"
+    );
 }
 
 #[test]
@@ -122,7 +142,10 @@ fn an_unknown_surface_in_config_fails_boot() {
     };
     let error = reference_builder(&probe()).build(&config).err().unwrap();
     assert_eq!(error, BootError::UnknownSurface("ftp".to_string()));
-    assert_eq!(error.to_string(), "unknown surface \"ftp\" in config; v1 surfaces are http, cli and artisan");
+    assert_eq!(
+        error.to_string(),
+        "unknown surface \"ftp\" in config; v1 surfaces are http, cli and artisan"
+    );
 }
 
 #[test]
@@ -143,9 +166,18 @@ fn effective_surfaces_are_the_capability_surfaces_within_the_global_set() {
             ..RegistryConfig::default()
         })
         .unwrap();
-    assert_eq!(registry.global_surfaces(), Surfaces::CLI | Surfaces::ARTISAN);
-    assert_eq!(registry.effective_surfaces("everywhere"), Some(Surfaces::CLI | Surfaces::ARTISAN));
-    assert_eq!(registry.effective_surfaces("ref-http-only"), Some(Surfaces::empty()));
+    assert_eq!(
+        registry.global_surfaces(),
+        Surfaces::CLI | Surfaces::ARTISAN
+    );
+    assert_eq!(
+        registry.effective_surfaces("everywhere"),
+        Some(Surfaces::CLI | Surfaces::ARTISAN)
+    );
+    assert_eq!(
+        registry.effective_surfaces("ref-http-only"),
+        Some(Surfaces::empty())
+    );
     assert_eq!(registry.effective_surfaces("nope"), None);
 }
 
@@ -165,8 +197,14 @@ fn surfaces_combine_and_name_themselves() {
     assert!(!Surfaces::CLI.allows(Caller::Http));
     assert!(Surfaces::ARTISAN.allows(Caller::Artisan));
     assert_eq!(Surfaces::default(), Surfaces::all());
-    assert_eq!(format!("{:?}", Surfaces::HTTP | Surfaces::ARTISAN), "Surfaces([\"http\", \"artisan\"])");
-    assert_eq!(Surfaces::from_names(["http", " artisan", ""]).unwrap(), Surfaces::HTTP | Surfaces::ARTISAN);
+    assert_eq!(
+        format!("{:?}", Surfaces::HTTP | Surfaces::ARTISAN),
+        "Surfaces([\"http\", \"artisan\"])"
+    );
+    assert_eq!(
+        Surfaces::from_names(["http", " artisan", ""]).unwrap(),
+        Surfaces::HTTP | Surfaces::ARTISAN
+    );
     assert_eq!(
         Surfaces::from_names(["mcp"]).unwrap_err(),
         BootError::UnknownSurface("mcp".to_string())
@@ -227,5 +265,10 @@ fn the_provider_holds_the_one_registration_path() {
         failing.build(&RegistryConfig::default()).err().unwrap(),
         BootError::ReservedName("health".to_string())
     );
-    assert!(RegistryBuilder::<User>::default().build(&RegistryConfig::default()).unwrap().is_empty());
+    assert!(
+        RegistryBuilder::<User>::default()
+            .build(&RegistryConfig::default())
+            .unwrap()
+            .is_empty()
+    );
 }

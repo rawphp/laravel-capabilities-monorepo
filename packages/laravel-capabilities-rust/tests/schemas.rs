@@ -20,7 +20,11 @@ fn registry() -> Registry<common::User> {
 fn emitted_catalog_equals_the_rust_snapshot() {
     let emitted = Value::Object(registry().schema_snapshot());
     if let Ok(path) = std::env::var("WRITE_RUST_SCHEMAS") {
-        std::fs::write(&path, serde_json::to_string_pretty(&emitted).unwrap() + "\n").unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&emitted).unwrap() + "\n",
+        )
+        .unwrap();
     }
     let snapshot = common::read_fixture("schemas/rust.json");
     assert_eq!(
@@ -164,7 +168,11 @@ impl Capability<common::User> for BrokenInput {
         Decision::Allow
     }
 
-    async fn run(&self, _: &Invocation<common::User>, _: Broken) -> Result<common::CountOutput, DomainError> {
+    async fn run(
+        &self,
+        _: &Invocation<common::User>,
+        _: Broken,
+    ) -> Result<common::CountOutput, DomainError> {
         Ok(common::CountOutput { count: 0 })
     }
 }
@@ -181,7 +189,11 @@ impl Capability<common::User> for BrokenOutput {
         Decision::Allow
     }
 
-    async fn run(&self, _: &Invocation<common::User>, _: common::MessageInput) -> Result<Broken, DomainError> {
+    async fn run(
+        &self,
+        _: &Invocation<common::User>,
+        _: common::MessageInput,
+    ) -> Result<Broken, DomainError> {
         Ok(Broken)
     }
 }
@@ -192,7 +204,9 @@ fn a_schema_that_does_not_compile_fails_boot() {
         RegistryBuilder::<common::User>::new().add(BrokenInput),
         RegistryBuilder::<common::User>::new().add(BrokenOutput),
     ] {
-        let error = builder.build(&RegistryConfig::default()).err().expect("boot fails");
+        let error = builder
+            .build(&RegistryConfig::default())
+            .expect_err("boot fails");
         assert!(
             matches!(error, laravel_capabilities::BootError::InvalidSchema { .. }),
             "{error}"

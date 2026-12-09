@@ -301,10 +301,21 @@ func TestWireContractErrorCodesMatchCLIExitAndStatusTables(t *testing.T) {
 }
 
 func TestWireContractSchemaVectorsAgainstPHPSnapshot(t *testing.T) {
+	checkSchemaVectors(t, "schemas/php.json")
+}
+
+func TestWireContractSchemaVectorsAgainstRustSnapshot(t *testing.T) {
+	checkSchemaVectors(t, "schemas/rust.json")
+}
+
+// checkSchemaVectors runs every schema vector through the CLI's local validator against the
+// input schemas one server emits: every accept vector must pass; reject vectors are counted.
+func checkSchemaVectors(t *testing.T, snapshot string) {
+	t.Helper()
 	var schemas map[string]struct {
 		InputSchema json.RawMessage `json:"input_schema"`
 	}
-	if err := json.Unmarshal(readWire(t, "schemas/php.json"), &schemas); err != nil {
+	if err := json.Unmarshal(readWire(t, snapshot), &schemas); err != nil {
 		t.Fatal(err)
 	}
 	var vectors map[string]map[string][]wireVector
@@ -322,7 +333,7 @@ func TestWireContractSchemaVectorsAgainstPHPSnapshot(t *testing.T) {
 	for _, capability := range names {
 		schema, ok := schemas[capability]
 		if !ok || len(schema.InputSchema) == 0 {
-			t.Errorf("%s: no input_schema in schemas/php.json", capability)
+			t.Errorf("%s: no input_schema in %s", capability, snapshot)
 			continue
 		}
 		for _, v := range vectors[capability]["accept"] {
@@ -344,5 +355,5 @@ func TestWireContractSchemaVectorsAgainstPHPSnapshot(t *testing.T) {
 	if accepted == 0 || caught+missed == 0 {
 		t.Fatalf("no schema vectors checked (accept %d, reject %d)", accepted, caught+missed)
 	}
-	t.Logf("schemas/php.json: %d accept vectors pass locally; the CLI catches %d of %d reject vectors", accepted, caught, caught+missed)
+	t.Logf("%s: %d accept vectors pass locally; the CLI catches %d of %d reject vectors", snapshot, accepted, caught, caught+missed)
 }

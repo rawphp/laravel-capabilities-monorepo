@@ -25,7 +25,10 @@ fn a_token_is_64_hex_characters_and_unique() {
     let a = r.issue(user(1), "cli", None);
     let b = r.issue(user(1), "cli", None);
     assert_eq!(a.len(), 64);
-    assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(
+        a.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
     assert_ne!(a, b);
 }
 
@@ -37,7 +40,10 @@ fn only_the_hash_is_stored() {
     assert_eq!(hashes.len(), 1);
     assert!(hashes.contains(&hash_token(&token)));
     assert!(!hashes.contains(&token));
-    assert_eq!(hash_token("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(
+        hash_token("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 #[tokio::test]
@@ -85,7 +91,11 @@ async fn a_revoked_token_never_resolves() {
 #[tokio::test]
 async fn a_real_clock_honours_a_past_expiry() {
     let r = InMemoryTokenResolver::<User>::new();
-    let past = r.issue(user(1), "cli", Some(SystemTime::now() - Duration::from_secs(1)));
+    let past = r.issue(
+        user(1),
+        "cli",
+        Some(SystemTime::now() - Duration::from_secs(1)),
+    );
     assert_eq!(resolve(&r, &past).await, None);
     let shared: Arc<dyn TokenResolver<User>> = Arc::new(r);
     assert!(shared.resolve("x").await.unwrap().is_none());

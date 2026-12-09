@@ -1,0 +1,7 @@
+error[E0046]: not all trait items implemented, missing: `authorize`
+  --> tests/ui/missing_authorize.rs:23:1
+   |
+23 | impl Capability<User> for Echo {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `authorize` in implementation
+   |
+   = help: implement the missing item: `fn authorize(&self, _: &laravel_capabilities::Invocation<User>, _: &<Self as laravel_capabilities::Capability<User>>::Input) -> impl Future<Output = Decision> + Send { todo!() }`

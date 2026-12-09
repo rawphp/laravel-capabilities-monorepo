@@ -28,7 +28,10 @@ async fn a_key_is_claimed_once() {
     let (store, _) = store();
     assert!(store.is_empty());
     assert_eq!(store.claim(&id("k"), "h1").await.unwrap(), Claim::Claimed);
-    assert_eq!(store.claim(&id("k"), "h1").await.unwrap(), Claim::Lost(IdempotencyRow::Processing));
+    assert_eq!(
+        store.claim(&id("k"), "h1").await.unwrap(),
+        Claim::Lost(IdempotencyRow::Processing)
+    );
     assert_eq!(store.len(), 1);
     assert_eq!(store.row(&id("k")), Some(IdempotencyRow::Processing));
     assert_eq!(store.row(&id("other")), None);
@@ -42,7 +45,10 @@ async fn a_completed_row_is_returned_to_the_next_claim() {
     store.complete(&id("k"), "h1", &outcome, DAY).await.unwrap();
     assert_eq!(
         store.claim(&id("k"), "h2").await.unwrap(),
-        Claim::Lost(IdempotencyRow::Completed { request_hash: "h1".to_string(), outcome })
+        Claim::Lost(IdempotencyRow::Completed {
+            request_hash: "h1".to_string(),
+            outcome
+        })
     );
 }
 
@@ -51,7 +57,10 @@ async fn a_stored_failure_round_trips() {
     let (store, _) = store();
     let failure = Failure::new(ErrorCode::DomainError, "No.");
     store.claim(&id("k"), "h").await.unwrap();
-    store.complete(&id("k"), "h", &StoredOutcome::Failure(failure.clone()), DAY).await.unwrap();
+    store
+        .complete(&id("k"), "h", &StoredOutcome::Failure(failure.clone()), DAY)
+        .await
+        .unwrap();
     assert!(matches!(
         store.row(&id("k")),
         Some(IdempotencyRow::Completed { outcome: StoredOutcome::Failure(f), .. }) if f == failure
@@ -62,17 +71,29 @@ async fn a_stored_failure_round_trips() {
 async fn only_an_expired_completed_row_is_replaced() {
     let (store, clock) = store();
     store.claim(&id("done"), "h").await.unwrap();
-    store.complete(&id("done"), "h", &StoredOutcome::Success(json!(1)), DAY).await.unwrap();
+    store
+        .complete(&id("done"), "h", &StoredOutcome::Success(json!(1)), DAY)
+        .await
+        .unwrap();
     store.claim(&id("stuck"), "h").await.unwrap();
 
     clock.advance(DAY - Duration::from_secs(1));
-    assert!(matches!(store.claim(&id("done"), "h").await.unwrap(), Claim::Lost(IdempotencyRow::Completed { .. })));
+    assert!(matches!(
+        store.claim(&id("done"), "h").await.unwrap(),
+        Claim::Lost(IdempotencyRow::Completed { .. })
+    ));
     clock.advance(Duration::from_secs(1));
-    assert_eq!(store.claim(&id("done"), "h2").await.unwrap(), Claim::Claimed);
+    assert_eq!(
+        store.claim(&id("done"), "h2").await.unwrap(),
+        Claim::Claimed
+    );
     assert_eq!(store.row(&id("done")), Some(IdempotencyRow::Processing));
 
     clock.advance(DAY * 30);
-    assert_eq!(store.claim(&id("stuck"), "h").await.unwrap(), Claim::Lost(IdempotencyRow::Processing));
+    assert_eq!(
+        store.claim(&id("stuck"), "h").await.unwrap(),
+        Claim::Lost(IdempotencyRow::Processing)
+    );
 }
 
 #[tokio::test]
@@ -81,8 +102,19 @@ async fn prune_removes_only_expired_completed_rows() {
     for key in ["a", "b", "c"] {
         store.claim(&id(key), "h").await.unwrap();
     }
-    store.complete(&id("a"), "h", &StoredOutcome::Success(json!(1)), Duration::from_secs(60)).await.unwrap();
-    store.complete(&id("b"), "h", &StoredOutcome::Success(json!(1)), DAY).await.unwrap();
+    store
+        .complete(
+            &id("a"),
+            "h",
+            &StoredOutcome::Success(json!(1)),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    store
+        .complete(&id("b"), "h", &StoredOutcome::Success(json!(1)), DAY)
+        .await
+        .unwrap();
     assert_eq!(store.prune().await.unwrap(), 0);
     clock.advance(Duration::from_secs(60));
     assert_eq!(store.prune().await.unwrap(), 1);
@@ -104,7 +136,11 @@ async fn every_identity_component_scopes_the_key() {
         IdempotencyIdentity::new("user", "1", "ref-create", "k2"),
     ];
     for identity in &identities {
-        assert_eq!(store.claim(identity, "h").await.unwrap(), Claim::Claimed, "{identity:?}");
+        assert_eq!(
+            store.claim(identity, "h").await.unwrap(),
+            Claim::Claimed,
+            "{identity:?}"
+        );
     }
     assert_eq!(store.len(), identities.len());
     assert_eq!(identities[0].key(), "k");
@@ -116,8 +152,17 @@ async fn every_identity_component_scopes_the_key() {
 #[tokio::test]
 async fn completing_an_unclaimed_key_writes_the_row() {
     let store = InMemoryIdempotencyStore::default();
-    store.complete(&id("k"), "h", &StoredOutcome::Success(json!(null)), DAY).await.unwrap();
-    assert!(matches!(store.row(&id("k")), Some(IdempotencyRow::Completed { .. })));
+    store
+        .complete(&id("k"), "h", &StoredOutcome::Success(json!(null)), DAY)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.row(&id("k")),
+        Some(IdempotencyRow::Completed { .. })
+    ));
     let real_clock = InMemoryIdempotencyStore::new();
-    assert_eq!(real_clock.claim(&id("k"), "h").await.unwrap(), Claim::Claimed);
+    assert_eq!(
+        real_clock.claim(&id("k"), "h").await.unwrap(),
+        Claim::Claimed
+    );
 }

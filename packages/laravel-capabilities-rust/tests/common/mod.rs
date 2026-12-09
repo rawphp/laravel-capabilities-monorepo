@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::{
-    Api, CapabilityBus, InMemoryIdempotencyStore, InMemoryTokenResolver, Registry,
-    RegistryBuilder, RegistryConfig,
+    Api, CapabilityBus, InMemoryIdempotencyStore, InMemoryTokenResolver, Registry, RegistryBuilder,
+    RegistryConfig,
 };
 use serde_json::Value;
 
@@ -201,7 +201,11 @@ impl Capability<User> for RefHttpOnly {
         (!self.0.denies(Self::NAME)).into()
     }
 
-    async fn run(&self, _cx: &Invocation<User>, _input: NameInput) -> Result<CountOutput, DomainError> {
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
         Ok(CountOutput {
             count: self.0.bump(Self::NAME),
         })
@@ -307,7 +311,9 @@ pub struct TestClock(Arc<Mutex<SystemTime>>);
 
 impl Default for TestClock {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))))
+        Self(Arc::new(Mutex::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        )))
     }
 }
 
@@ -351,7 +357,11 @@ pub fn harness() -> Harness {
     harness_with(reference_builder(&probe), &reference_config(), probe)
 }
 
-pub fn harness_with(builder: RegistryBuilder<User>, config: &RegistryConfig, probe: Arc<Probe>) -> Harness {
+pub fn harness_with(
+    builder: RegistryBuilder<User>,
+    config: &RegistryConfig,
+    probe: Arc<Probe>,
+) -> Harness {
     let clock = TestClock::default();
     let registry = builder.build(config).expect("the registry boots");
     let store = Arc::new(InMemoryIdempotencyStore::with_clock(clock.source()));
@@ -388,8 +398,8 @@ pub fn fixture_path(relative: &str) -> PathBuf {
 
 pub fn read_fixture(relative: &str) -> Value {
     let path = fixture_path(relative);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
@@ -400,7 +410,13 @@ pub fn match_body(expected: &Value, actual: &Value) -> Vec<String> {
     errors
 }
 
-fn match_value(expected: &Value, actual: &Value, at: &str, key: Option<&str>, errors: &mut Vec<String>) {
+fn match_value(
+    expected: &Value,
+    actual: &Value,
+    at: &str,
+    key: Option<&str>,
+    errors: &mut Vec<String>,
+) {
     match expected {
         Value::String(s) if s == "{{string}}" => {
             if !matches!(actual, Value::String(a) if !a.is_empty()) {

@@ -6,12 +6,14 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{CreateInput, MessageInput, Probe, RefCreate, RefEcho, User, harness, harness_with, user};
+use common::{
+    CreateInput, MessageInput, Probe, RefCreate, RefEcho, User, harness, harness_with, user,
+};
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::{
     BoxFuture, CapabilityBus, Claim, ErrorCode, Failure, IdempotencyIdentity, IdempotencyRow,
-    IdempotencyStore, InMemoryIdempotencyStore, Invoked, RegistryBuilder, RegistryConfig, StoreError,
-    StoredOutcome,
+    IdempotencyStore, InMemoryIdempotencyStore, Invoked, RegistryBuilder, RegistryConfig,
+    StoreError, StoredOutcome,
 };
 use serde_json::{Value, json};
 
@@ -28,10 +30,23 @@ async fn a_typed_invoke_runs_and_returns_the_output() {
     let h = harness();
     let out = h
         .bus
-        .invoke::<RefEcho>(user(1), Caller::Cli, &MessageInput { message: "hi".into() }, None)
+        .invoke::<RefEcho>(
+            user(1),
+            Caller::Cli,
+            &MessageInput {
+                message: "hi".into(),
+            },
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(out, Invoked { data: json!({ "message": "hi" }), idempotent_replay: false });
+    assert_eq!(
+        out,
+        Invoked {
+            data: json!({ "message": "hi" }),
+            idempotent_replay: false
+        }
+    );
     assert_eq!(h.probe.runs("ref-echo"), 1);
 }
 
@@ -54,7 +69,11 @@ async fn a_typed_input_is_validated_against_the_schema_like_http() {
 #[tokio::test]
 async fn an_unknown_name_is_not_found() {
     let h = harness();
-    let failure = h.bus.invoke_value("nope", user(1), Caller::Cli, json!({}), None).await.unwrap_err();
+    let failure = h
+        .bus
+        .invoke_value("nope", user(1), Caller::Cli, json!({}), None)
+        .await
+        .unwrap_err();
     assert_eq!(failure.code, ErrorCode::NotFound);
     assert_eq!(failure.http_status, 404);
     assert_eq!(failure.message, "Unknown capability \"nope\".");
@@ -63,7 +82,11 @@ async fn an_unknown_name_is_not_found() {
 #[tokio::test]
 async fn a_typed_invoke_of_an_unregistered_capability_is_not_found() {
     let probe = Arc::new(Probe::default());
-    let h = harness_with(RegistryBuilder::new().add(RefEcho(probe.clone())), &RegistryConfig::default(), probe);
+    let h = harness_with(
+        RegistryBuilder::new().add(RefEcho(probe.clone())),
+        &RegistryConfig::default(),
+        probe,
+    );
     let failure = h
         .bus
         .invoke::<RefCreate>(user(1), Caller::Cli, &create_input(), None)
@@ -77,7 +100,13 @@ async fn a_surface_the_capability_does_not_allow_is_forbidden_and_never_runs() {
     let h = harness();
     let failure = h
         .bus
-        .invoke_value("ref-http-only", user(1), Caller::Cli, json!({ "name": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-http-only",
+            user(1),
+            Caller::Cli,
+            json!({ "name": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Forbidden);
@@ -107,7 +136,13 @@ async fn a_malformed_key_is_validation_failed_before_schema_validation() {
     for key in ["has space", "slash/key", &"k".repeat(129), "ümlaut"] {
         let failure = h
             .bus
-            .invoke_value("ref-create", user(1), Caller::Cli, json!({ "bad": true }), Some(key))
+            .invoke_value(
+                "ref-create",
+                user(1),
+                Caller::Cli,
+                json!({ "bad": true }),
+                Some(key),
+            )
             .await
             .unwrap_err();
         assert_eq!(failure.code, ErrorCode::ValidationFailed, "{key}");
@@ -123,7 +158,13 @@ async fn every_key_character_class_is_accepted() {
     let h = harness();
     for key in ["a", "A-z.0_9:x", &"k".repeat(128)] {
         h.bus
-            .invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some(key))
+            .invoke_value(
+                "ref-create",
+                user(1),
+                Caller::Cli,
+                common::create_body(),
+                Some(key),
+            )
             .await
             .unwrap_or_else(|f| panic!("{key}: {f}"));
     }
@@ -135,15 +176,40 @@ async fn the_body_key_is_used_when_no_explicit_key_is_given_and_is_removed_befor
     let h = harness();
     let mut body = common::create_body();
     body["idempotency_key"] = json!("from-body");
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, body.clone(), None).await.unwrap();
-    assert!(h.store.row(&identity(1, "ref-create", "from-body")).is_some());
+    h.bus
+        .invoke_value("ref-create", user(1), Caller::Cli, body.clone(), None)
+        .await
+        .unwrap();
+    assert!(
+        h.store
+            .row(&identity(1, "ref-create", "from-body"))
+            .is_some()
+    );
 
-    let replay = h.bus.invoke_value("ref-create", user(1), Caller::Cli, body.clone(), Some("")).await.unwrap();
-    assert!(replay.idempotent_replay, "an empty explicit key falls back to the body key");
+    let replay = h
+        .bus
+        .invoke_value("ref-create", user(1), Caller::Cli, body.clone(), Some(""))
+        .await
+        .unwrap();
+    assert!(
+        replay.idempotent_replay,
+        "an empty explicit key falls back to the body key"
+    );
 
-    let explicit = h.bus.invoke_value("ref-create", user(1), Caller::Cli, body, Some("explicit")).await.unwrap();
-    assert!(!explicit.idempotent_replay, "the explicit key wins over the body key");
-    assert!(h.store.row(&identity(1, "ref-create", "explicit")).is_some());
+    let explicit = h
+        .bus
+        .invoke_value("ref-create", user(1), Caller::Cli, body, Some("explicit"))
+        .await
+        .unwrap();
+    assert!(
+        !explicit.idempotent_replay,
+        "the explicit key wins over the body key"
+    );
+    assert!(
+        h.store
+            .row(&identity(1, "ref-create", "explicit"))
+            .is_some()
+    );
     assert_eq!(h.probe.runs("ref-create"), 2);
 }
 
@@ -152,7 +218,10 @@ async fn a_body_key_that_is_not_a_string_is_dropped() {
     let h = harness();
     let mut body = common::create_body();
     body["idempotency_key"] = json!(42);
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, body, None).await.unwrap();
+    h.bus
+        .invoke_value("ref-create", user(1), Caller::Cli, body, None)
+        .await
+        .unwrap();
     assert!(h.store.is_empty());
 }
 
@@ -161,12 +230,22 @@ async fn invalid_input_never_runs() {
     let h = harness();
     let failure = h
         .bus
-        .invoke_value("ref-echo", user(1), Caller::Cli, json!({ "message": 5, "extra": 1 }), None)
+        .invoke_value(
+            "ref-echo",
+            user(1),
+            Caller::Cli,
+            json!({ "message": 5, "extra": 1 }),
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::ValidationFailed);
     assert_eq!(failure.http_status, 422);
-    let mut fields: Vec<_> = failure.violations.iter().map(|v| v.field.as_str()).collect();
+    let mut fields: Vec<_> = failure
+        .violations
+        .iter()
+        .map(|v| v.field.as_str())
+        .collect();
     fields.sort_unstable();
     assert_eq!(fields, ["extra", "message"]);
     assert_eq!(h.probe.total_runs(), 0);
@@ -216,20 +295,38 @@ impl Capability<User> for LooseCap {
         Decision::Allow
     }
 
-    async fn run(&self, _: &Invocation<User>, _: Loose) -> Result<common::CountOutput, DomainError> {
-        Ok(common::CountOutput { count: self.0.bump(Self::NAME) })
+    async fn run(
+        &self,
+        _: &Invocation<User>,
+        _: Loose,
+    ) -> Result<common::CountOutput, DomainError> {
+        Ok(common::CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
     }
 }
 
 #[tokio::test]
 async fn input_that_fails_to_deserialize_is_validation_failed_at_root() {
     let probe = Arc::new(Probe::default());
-    let h = harness_with(RegistryBuilder::new().add(LooseCap(probe.clone())), &RegistryConfig::default(), probe);
-    let failure = h.bus.invoke_value("loose", user(1), Caller::Cli, json!({}), Some("k")).await.unwrap_err();
+    let h = harness_with(
+        RegistryBuilder::new().add(LooseCap(probe.clone())),
+        &RegistryConfig::default(),
+        probe,
+    );
+    let failure = h
+        .bus
+        .invoke_value("loose", user(1), Caller::Cli, json!({}), Some("k"))
+        .await
+        .unwrap_err();
     assert_eq!(failure.code, ErrorCode::ValidationFailed);
     assert_eq!(failure.violations.len(), 1);
     assert_eq!(failure.violations[0].field, "(root)");
-    assert!(failure.violations[0].message.contains("missing field"), "{:?}", failure.violations);
+    assert!(
+        failure.violations[0].message.contains("missing field"),
+        "{:?}",
+        failure.violations
+    );
     assert_eq!(h.probe.total_runs(), 0);
     assert!(h.store.is_empty());
 }
@@ -239,7 +336,13 @@ async fn deny_is_forbidden_writes_no_row_and_never_runs() {
     let h = harness();
     let failure = h
         .bus
-        .invoke_value("ref-forbidden", user(1), Caller::Cli, json!({ "message": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-forbidden",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Forbidden);
@@ -262,55 +365,145 @@ async fn the_invocation_carries_the_user_caller_and_capability() {
             (cx.user().id == 7).into()
         }
 
-        async fn run(&self, cx: &Invocation<User>, _: MessageInput) -> Result<common::MessageOutput, DomainError> {
+        async fn run(
+            &self,
+            cx: &Invocation<User>,
+            _: MessageInput,
+        ) -> Result<common::MessageOutput, DomainError> {
             Ok(common::MessageOutput {
                 message: format!("{} {} {}", cx.user().id, cx.caller(), cx.capability()),
             })
         }
     }
 
-    let h = harness_with(RegistryBuilder::new().add(Inspect), &RegistryConfig::default(), Arc::default());
+    let h = harness_with(
+        RegistryBuilder::new().add(Inspect),
+        &RegistryConfig::default(),
+        Arc::default(),
+    );
     let out = h
         .bus
-        .invoke_value("inspect", user(7), Caller::Artisan, json!({ "message": "" }), None)
+        .invoke_value(
+            "inspect",
+            user(7),
+            Caller::Artisan,
+            json!({ "message": "" }),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.data, json!({ "message": "7 artisan inspect" }));
-    let denied = h.bus.invoke_value("inspect", user(8), Caller::Artisan, json!({ "message": "" }), None).await;
+    let denied = h
+        .bus
+        .invoke_value(
+            "inspect",
+            user(8),
+            Caller::Artisan,
+            json!({ "message": "" }),
+            None,
+        )
+        .await;
     assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
 }
 
 #[tokio::test]
 async fn the_same_key_and_body_replays_without_running_again() {
     let h = harness();
-    let first = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
-    let second = h.bus.invoke_value("ref-create", user(1), Caller::Http, common::create_body(), Some("k1")).await.unwrap();
-    assert_eq!(first, Invoked { data: json!({ "count": 1 }), idempotent_replay: false });
-    assert_eq!(second, Invoked { data: json!({ "count": 1 }), idempotent_replay: true });
+    let first = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
+    let second = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Http,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first,
+        Invoked {
+            data: json!({ "count": 1 }),
+            idempotent_replay: false
+        }
+    );
+    assert_eq!(
+        second,
+        Invoked {
+            data: json!({ "count": 1 }),
+            idempotent_replay: true
+        }
+    );
     assert_eq!(h.probe.runs("ref-create"), 1);
 }
 
 #[tokio::test]
 async fn the_hash_ignores_key_order_and_explicit_defaults() {
     let h = harness();
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    h.bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     let mut reordered = serde_json::Map::new();
     let body = common::create_body();
     for key in ["reference", "lines", "title", "address", "quantity"] {
         reordered.insert(key.to_string(), body[key].clone());
     }
-    let replay = h.bus.invoke_value("ref-create", user(1), Caller::Cli, Value::Object(reordered), Some("k1")).await.unwrap();
-    assert!(replay.idempotent_replay, "the omitted optional note hashes like an explicit null");
+    let replay = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            Value::Object(reordered),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        replay.idempotent_replay,
+        "the omitted optional note hashes like an explicit null"
+    );
     assert_eq!(h.probe.runs("ref-create"), 1);
 }
 
 #[tokio::test]
 async fn the_same_key_with_another_body_is_a_conflict_that_is_not_retryable() {
     let h = harness();
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    h.bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     let mut other = common::create_body();
     other["quantity"] = json!(3);
-    let failure = h.bus.invoke_value("ref-create", user(1), Caller::Cli, other, Some("k1")).await.unwrap_err();
+    let failure = h
+        .bus
+        .invoke_value("ref-create", user(1), Caller::Cli, other, Some("k1"))
+        .await
+        .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Conflict);
     assert_eq!(failure.http_status, 409);
     assert!(!failure.retryable);
@@ -320,13 +513,25 @@ async fn the_same_key_with_another_body_is_a_conflict_that_is_not_retryable() {
 #[tokio::test]
 async fn a_processing_row_is_a_retryable_conflict_that_names_the_key_even_past_its_ttl() {
     let h = harness();
-    assert_eq!(h.store.claim(&identity(1, "ref-create", "stuck"), "whatever").await.unwrap(), Claim::Claimed);
+    assert_eq!(
+        h.store
+            .claim(&identity(1, "ref-create", "stuck"), "whatever")
+            .await
+            .unwrap(),
+        Claim::Claimed
+    );
 
     for advance in [Duration::ZERO, Duration::from_secs(48 * 3600)] {
         h.clock.advance(advance);
         let failure = h
             .bus
-            .invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("stuck"))
+            .invoke_value(
+                "ref-create",
+                user(1),
+                Caller::Cli,
+                common::create_body(),
+                Some("stuck"),
+            )
             .await
             .unwrap_err();
         assert_eq!(failure.code, ErrorCode::Conflict);
@@ -335,41 +540,126 @@ async fn a_processing_row_is_a_retryable_conflict_that_names_the_key_even_past_i
         assert!(failure.message.contains("crashed"), "{}", failure.message);
     }
     assert_eq!(h.probe.runs("ref-create"), 0);
-    assert_eq!(h.store.row(&identity(1, "ref-create", "stuck")), Some(IdempotencyRow::Processing));
+    assert_eq!(
+        h.store.row(&identity(1, "ref-create", "stuck")),
+        Some(IdempotencyRow::Processing)
+    );
 }
 
 #[tokio::test]
 async fn an_expired_completed_row_is_replaced_and_runs_again() {
     let h = harness();
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    h.bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     h.clock.advance(Duration::from_secs(23 * 3600));
-    let replay = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    let replay = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     assert!(replay.idempotent_replay);
     h.clock.advance(Duration::from_secs(3600));
-    let fresh = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
-    assert_eq!(fresh, Invoked { data: json!({ "count": 2 }), idempotent_replay: false });
+    let fresh = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh,
+        Invoked {
+            data: json!({ "count": 2 }),
+            idempotent_replay: false
+        }
+    );
 }
 
 #[tokio::test]
 async fn the_ttl_comes_from_config() {
     let probe = Arc::new(Probe::default());
-    let config = RegistryConfig { idempotency_ttl_hours: 1, ..common::reference_config() };
+    let config = RegistryConfig {
+        idempotency_ttl_hours: 1,
+        ..common::reference_config()
+    };
     let h = harness_with(common::reference_builder(&probe), &config, probe);
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    h.bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     h.clock.advance(Duration::from_secs(3600));
-    let fresh = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    let fresh = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     assert!(!fresh.idempotent_replay);
 }
 
 #[tokio::test]
 async fn a_key_is_scoped_to_the_user_and_the_capability() {
     let h = harness();
-    h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
-    let other_user = h.bus.invoke_value("ref-create", user(2), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    h.bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
+    let other_user = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(2),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     assert!(!other_user.idempotent_replay);
     let other_cap = h
         .bus
-        .invoke_value("ref-http-only", user(1), Caller::Http, json!({ "name": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-http-only",
+            user(1),
+            Caller::Http,
+            json!({ "name": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap();
     assert!(!other_cap.idempotent_replay);
@@ -380,7 +670,17 @@ async fn a_key_is_scoped_to_the_user_and_the_capability() {
 async fn a_read_only_capability_never_writes_a_row() {
     let h = harness();
     for _ in 0..2 {
-        let out = h.bus.invoke_value("ref-echo", user(1), Caller::Cli, json!({ "message": "hi" }), Some("k1")).await.unwrap();
+        let out = h
+            .bus
+            .invoke_value(
+                "ref-echo",
+                user(1),
+                Caller::Cli,
+                json!({ "message": "hi" }),
+                Some("k1"),
+            )
+            .await
+            .unwrap();
         assert!(!out.idempotent_replay);
     }
     assert!(h.store.is_empty());
@@ -391,7 +691,17 @@ async fn a_read_only_capability_never_writes_a_row() {
 async fn a_mutating_call_without_a_key_runs_every_time() {
     let h = harness();
     for count in 1..=2 {
-        let out = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), None).await.unwrap();
+        let out = h
+            .bus
+            .invoke_value(
+                "ref-create",
+                user(1),
+                Caller::Cli,
+                common::create_body(),
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(out.data, json!({ "count": count }));
     }
     assert!(h.store.is_empty());
@@ -402,7 +712,13 @@ async fn a_domain_error_is_stored_and_replayed() {
     let h = harness();
     let first = h
         .bus
-        .invoke_value("ref-domain-error", user(1), Caller::Cli, json!({ "message": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-domain-error",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(first.code, ErrorCode::DomainError);
@@ -410,11 +726,20 @@ async fn a_domain_error_is_stored_and_replayed() {
     assert_eq!(first.message, "The reference capability always fails.");
     assert!(matches!(
         h.store.row(&identity(1, "ref-domain-error", "k1")),
-        Some(IdempotencyRow::Completed { outcome: StoredOutcome::Failure(_), .. })
+        Some(IdempotencyRow::Completed {
+            outcome: StoredOutcome::Failure(_),
+            ..
+        })
     ));
     let second = h
         .bus
-        .invoke_value("ref-domain-error", user(1), Caller::Cli, json!({ "message": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-domain-error",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(second, first);
@@ -426,7 +751,13 @@ async fn output_that_fails_its_schema_is_output_invalid_and_stored() {
     let h = harness();
     let first = h
         .bus
-        .invoke_value("ref-bad-output", user(1), Caller::Cli, json!({ "message": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-bad-output",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(first.code, ErrorCode::OutputInvalid);
@@ -434,7 +765,13 @@ async fn output_that_fails_its_schema_is_output_invalid_and_stored() {
     assert_eq!(first.violations[0].field, "count");
     let second = h
         .bus
-        .invoke_value("ref-bad-output", user(1), Caller::Cli, json!({ "message": "x" }), Some("k1"))
+        .invoke_value(
+            "ref-bad-output",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(second, first);
@@ -444,21 +781,50 @@ async fn output_that_fails_its_schema_is_output_invalid_and_stored() {
 #[tokio::test]
 async fn output_validation_can_be_turned_off() {
     let probe = Arc::new(Probe::default());
-    let config = RegistryConfig { validate_output: false, ..common::reference_config() };
+    let config = RegistryConfig {
+        validate_output: false,
+        ..common::reference_config()
+    };
     let h = harness_with(common::reference_builder(&probe), &config, probe);
-    let out = h.bus.invoke_value("ref-bad-output", user(1), Caller::Cli, json!({ "message": "x" }), None).await.unwrap();
+    let out = h
+        .bus
+        .invoke_value(
+            "ref-bad-output",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(out.data, json!({ "count": "not-a-number" }));
 }
 
 #[tokio::test]
 async fn revoked_access_never_replays() {
     let h = harness();
-    let first = h.bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    let first = h
+        .bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     assert_eq!(first.data, json!({ "count": 1 }));
     h.probe.deny("ref-create");
     let failure = h
         .bus
-        .invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1"))
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Forbidden);
@@ -471,10 +837,18 @@ struct BrokenStore {
 }
 
 impl IdempotencyStore for BrokenStore {
-    fn claim<'a>(&'a self, _: &'a IdempotencyIdentity, _: &'a str) -> BoxFuture<'a, Result<Claim, StoreError>> {
+    fn claim<'a>(
+        &'a self,
+        _: &'a IdempotencyIdentity,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Claim, StoreError>> {
         let claim = self.claim;
         Box::pin(async move {
-            if claim { Ok(Claim::Claimed) } else { Err(StoreError::new("database is down")) }
+            if claim {
+                Ok(Claim::Claimed)
+            } else {
+                Err(StoreError::new("database is down"))
+            }
         })
     }
 
@@ -495,25 +869,48 @@ impl IdempotencyStore for BrokenStore {
 
 fn bus_with(store: BrokenStore) -> (CapabilityBus<User>, Arc<Probe>) {
     let probe = Arc::new(Probe::default());
-    let registry = common::reference_builder(&probe).build(&common::reference_config()).unwrap();
+    let registry = common::reference_builder(&probe)
+        .build(&common::reference_config())
+        .unwrap();
     (CapabilityBus::new(registry, Arc::new(store)), probe)
 }
 
 #[tokio::test]
 async fn a_failing_claim_is_internal_and_never_runs() {
     let (bus, probe) = bus_with(BrokenStore { claim: false });
-    let failure = bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap_err();
+    let failure = bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Internal);
     assert_eq!(failure.http_status, 500);
     assert!(failure.retryable);
-    assert!(!failure.message.contains("database"), "store details stay in the log");
+    assert!(
+        !failure.message.contains("database"),
+        "store details stay in the log"
+    );
     assert_eq!(probe.total_runs(), 0);
 }
 
 #[tokio::test]
 async fn a_failing_store_after_run_still_returns_the_outcome() {
     let (bus, probe) = bus_with(BrokenStore { claim: true });
-    let out = bus.invoke_value("ref-create", user(1), Caller::Cli, common::create_body(), Some("k1")).await.unwrap();
+    let out = bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k1"),
+        )
+        .await
+        .unwrap();
     assert_eq!(out.data, json!({ "count": 1 }));
     assert_eq!(probe.runs("ref-create"), 1);
     assert!(BrokenStore { claim: true }.prune().await.is_err());
@@ -525,7 +922,12 @@ async fn the_bus_is_cheap_to_clone_and_shares_its_registry() {
     let clone = h.bus.clone();
     assert!(std::ptr::eq(clone.registry(), h.bus.registry()));
     let store = Arc::new(InMemoryIdempotencyStore::new());
-    let bus = CapabilityBus::new(common::reference_builder(&h.probe).build(&common::reference_config()).unwrap(), store);
+    let bus = CapabilityBus::new(
+        common::reference_builder(&h.probe)
+            .build(&common::reference_config())
+            .unwrap(),
+        store,
+    );
     assert_eq!(bus.registry().len(), 6);
 }
 
