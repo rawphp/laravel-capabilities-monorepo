@@ -29,10 +29,13 @@ contract/wire/v1/
 ```
 
 `error-codes.json` is test data, not a runtime file. It holds each code's **default** status,
-exit and `retryable`. Each implementation keeps its own map in code and has a unit test
-asserting its defaults equal the file. Two overrides live outside the file: an in-flight
-`conflict` is `retryable: true`, and `DomainError` may raise `domain_error` from 422 to 409.
-Cases pin an override only where they cover it.
+exit and `retryable`. Each server keeps its own map in code and has a unit test asserting its
+defaults equal the file, code for code (PHP: `ErrorCodeMap`). The Go CLI names only some codes
+in its own exit and status tables; its test checks those against the file and checks that
+every other code in the file maps through the server's `cli_exit` in the envelope. Two
+overrides live outside the file: an in-flight `conflict` is `retryable: true`, and
+`DomainError` may raise `domain_error` from 422 to 409. Cases pin an override only where they
+cover it.
 
 ## Case shape
 
@@ -65,7 +68,7 @@ after its case: `cases/<name>.json`.
 |---|---|
 | `name` | The case name; equals the file name without `.json` |
 | `reason` | One line: why this behaviour is frozen. Recording freezes behaviour, so every case has one |
-| `given.tokens` | Named credentials. Each is a `user` id and the `caller` its token derives (`cli` or `http`). A request whose `token` is not listed here, or that has no `token`, carries an unknown credential |
+| `given.tokens` | Named credentials. Each is a `user` id and the `caller` its token derives (`cli` or `http`). Each named token is its own credential, so two tokens may share a user. A request whose `token` is not listed here, or that has no `token`, carries an unknown credential |
 | `steps[].before.deny_authorize` | Optional. Capability names whose own `authorize` denies from this step on, while every token stays valid |
 | `steps[].request` | `method`, `path` (with any query string, under the `/capabilities` prefix), `token`, `headers`, `body` |
 | `steps[].request.same_as_step` | Repeat an earlier step's request (0-based index). Any other field given next to it replaces that field |
@@ -82,8 +85,9 @@ step that names it, so a case never depends on a fixed idempotency key.
   ignored. Recording never copies fields the contract doesn't promise (`meta.stages`, etags,
   the full health report).
 - `data.capabilities` is matched as the **exact set** of `name` values in the case: an extra or
-  a missing name fails. `violations` compare as a set keyed on `field`. Every other array
-  matches element for element.
+  a missing name fails. Each listed row is then matched as a subset of the actual row with the
+  same `name`. `violations` compare as a set keyed on `field`, each listed row a subset of the
+  actual row with the same `field`. Every other array matches element for element.
 - Fields a case should pin: HTTP status, `ok`, `error.code`, `error.http_status`,
   `error.cli_exit`, `error.retryable`, `violations[].field`, `meta.caller`, `meta.capability`,
   `meta.idempotent_replay`, `data.api_version`, `data.capabilities[].name`, and `data` on
@@ -112,14 +116,21 @@ The property that matters is: **the CLI never rejects an input the server would 
 ## Adding a case
 
 1. Write `cases/<name>.json` in the shape above, with a one-line `reason`. Use only the
-   reference capabilities in `reference-catalog.md`.
-2. Record it from the PHP core: run the PHP replay with the new case, read the actual responses,
-   and trim them to the fields the contract promises (the matcher rules above). Never copy
-   `meta.stages`, etags, `derived_caller` or the full health report.
-3. Read the recorded case by hand before it lands. A recorded case freezes behaviour.
-4. Add the name to the case list in the PHP replay test
-   (`packages/laravel-capabilities/tests/Unit/Contract/WireContractReplayTest.php`).
-5. Run `python3 tools/sync_wire_fixtures.py`, then the PHP and Go suites.
+   reference capabilities in `reference-catalog.md`. Leave `expect` empty (`{}`) for now.
+2. Run `python3 tools/sync_wire_fixtures.py`, then record the case from the PHP core. From the
+   monorepo root, this prints every step's actual status and body:
+
+   ```bash
+   php -r 'require "packages/laravel-capabilities/tests/Pest.php";
+     echo Rawphp\Capabilities\Tests\Fixtures\WireContract\WireReplay::recordCase($argv[1]), "\n";' <name>
+   ```
+
+3. Trim the recorded responses into each step's `expect` by the matcher rules above. Never copy
+   `meta.stages`, `meta.request_id` (null unless the client sent one), etags, `derived_caller`
+   or the full health report. Use `{{string}}` for `message` and `{{schema}}` for schemas.
+4. Read the recorded case by hand before it lands. A recorded case freezes behaviour.
+5. Run `python3 tools/sync_wire_fixtures.py` again, then the PHP and Go suites. Both pick up
+   every file in `cases/`; no test keeps a list to edit.
 
 A breaking change to a pinned field bumps `RouteTable::API_VERSION` and creates
 `contract/wire/v2/`. The Go CLI's `APIVersion` follows.

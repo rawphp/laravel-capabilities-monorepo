@@ -3685,13 +3685,16 @@ def build_catalog() -> list[FileSpec]:
     # Wire contract v1 (docs/superpowers/specs/2026-12-09-laravel-rust-capabilities-design.md,
     # "Requirements"): the shared contract/wire/v1 fixture set, phase 1.
     wire_replay = F("core", "Contract/WireContractReplayTest.php")
-    wire_replay.happy("the wire v1 fixture set has exactly the spec cases plus invoke-revoked-no-replay", "RS-002")
+    wire_replay.happy("the wire v1 fixture set has every spec case plus invoke-revoked-no-replay", "RS-002")
     wire_replay.happy("every wire v1 case names itself and carries a one-line reason", "RS-002")
     wire_replay.happy("the PHP core replays every wire v1 case through the real registry and pipeline", "RS-002")
     wire_replay.fail("invoke-forbidden never calls ref-forbidden run", "RS-002")
     wire_replay.fail("invoke-revoked-no-replay denies the stored key and calls run once in total", "RS-002")
     wire_replay.fail("a replay reports a status, body or run-count mismatch", "RS-002")
     wire_replay.edge("same_as_step reuses the earlier request and generates each key once per case", "RS-002")
+    wire_replay.happy("the recorder prints the actual responses of a named case", "RS-002")
+    wire_replay.fail("the recorder refuses an unknown case name", "RS-002")
+    wire_replay.edge("two tokens of one user present two distinct credentials", "RS-002")
     wire_replay.edge("same_as_step must name an earlier step", "RS-002")
     wire_replay.edge("an unsupported method is refused by the replay harness", "RS-002")
     wire_replay.edge("a case file that is not a JSON object is refused", "RS-002")
@@ -3709,8 +3712,12 @@ def build_catalog() -> list[FileSpec]:
     wire_schema.fail("PHP rejects the invalid uuid vector at the server", "RS-012")
     files.append(wire_schema)
 
+    # RS-001's drift half (every synced copy matches, CI fails on drift) is proven outside the
+    # packages by tools/tests/test_sync_wire_fixtures.py and CI's sync --check step. The CLI
+    # rows below support RS-001 (the CLI's copy decodes and agrees with error-codes.json) and
+    # RS-012 (the CLI's local validator over the PHP snapshot).
     wire_go = F("cli", "internal/api/wire_contract_test.go", language="go", go_package="api")
-    wire_go.add("go", "TestWireContractCasesDecodeWithCLIEnvelopeTypes", "RS-002")
+    wire_go.add("go", "TestWireContractCasesDecodeWithCLIEnvelopeTypes", "RS-001")
     wire_go.add("go", "TestWireContractErrorCodesMatchCLIExitAndStatusTables", "RS-001")
     wire_go.add("go", "TestWireContractSchemaVectorsAgainstPHPSnapshot", "RS-012")
     files.append(wire_go)

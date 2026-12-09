@@ -10,11 +10,11 @@ Policy: **unit tests only**, no DB, mocks/fakes, **≥95% coverage** when implem
 Scope: core, messaging, and CLI. The AI package (`packages/laravel-capabilities-ai`) has no
 inventory rows; its own unit suite and README define its behaviour.
 
-**Cases: 5020 total — 5020 implemented, 0 remaining**
+**Cases: 5023 total — 5023 implemented, 0 remaining**
 
-- happy: 2039
-- fail: 1742
-- edge: 981
+- happy: 2040
+- fail: 1743
+- edge: 982
 - go: 258
 
 Regenerate scaffold (safe — does not wipe implemented tests):
@@ -5123,15 +5123,18 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 - [x] happy: happy fail and edge kinds cover success denial and boundaries [COV]
 - [x] happy: go CLI unit tests use stable *_test.go names [COV]
 
-### `Contract/WireContractReplayTest.php` (11)
+### `Contract/WireContractReplayTest.php` (14)
 
-- [x] happy: the wire v1 fixture set has exactly the spec cases plus invoke-revoked-no-replay [RS-002]
+- [x] happy: the wire v1 fixture set has every spec case plus invoke-revoked-no-replay [RS-002]
 - [x] happy: every wire v1 case names itself and carries a one-line reason [RS-002]
 - [x] happy: the PHP core replays every wire v1 case through the real registry and pipeline [RS-002]
 - [x] fail: invoke-forbidden never calls ref-forbidden run [RS-002]
 - [x] fail: invoke-revoked-no-replay denies the stored key and calls run once in total [RS-002]
 - [x] fail: a replay reports a status, body or run-count mismatch [RS-002]
 - [x] edge: same_as_step reuses the earlier request and generates each key once per case [RS-002]
+- [x] happy: the recorder prints the actual responses of a named case [RS-002]
+- [x] fail: the recorder refuses an unknown case name [RS-002]
+- [x] edge: two tokens of one user present two distinct credentials [RS-002]
 - [x] edge: same_as_step must name an earlier step [RS-002]
 - [x] edge: an unsupported method is refused by the replay harness [RS-002]
 - [x] edge: a case file that is not a JSON object is refused [RS-002]
@@ -5822,6 +5825,6 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 
 ### `internal/api/wire_contract_test.go` (3)
 
-- [x] TestWireContractCasesDecodeWithCLIEnvelopeTypes [RS-002]
+- [x] TestWireContractCasesDecodeWithCLIEnvelopeTypes [RS-001]
 - [x] TestWireContractErrorCodesMatchCLIExitAndStatusTables [RS-001]
 - [x] TestWireContractSchemaVectorsAgainstPHPSnapshot [RS-012]

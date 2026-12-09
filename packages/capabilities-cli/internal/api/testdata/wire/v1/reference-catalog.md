@@ -12,13 +12,13 @@ Only the `http` and `cli` surfaces are enabled in the replay registry.
 | `ref-echo` | http, cli | Read-only. Returns its input |
 | `ref-create` | http, cli | Mutating. Typed input with required int, bounded string, nullable string, nested object, list and a `format: uuid` string. Returns a counter that increments per `run`, so a replay is visible |
 | `ref-http-only` | http | Mutating. Used for surface filtering and surface deny |
-| `ref-forbidden` | http, cli | `authorize` always denies |
-| `ref-domain-error` | http, cli | `run` returns `domain_error` (422) |
-| `ref-bad-output` | http, cli | `run` returns output that fails its output schema |
+| `ref-forbidden` | http, cli | Mutating. `authorize` always denies |
+| `ref-domain-error` | http, cli | Mutating. `run` returns `domain_error` (422) |
+| `ref-bad-output` | http, cli | Mutating. `run` returns output that fails its output schema |
 
 Every capability's own `authorize` allows unless a case step switches it to deny
-(`before.deny_authorize`), except `ref-forbidden`, which always denies. Each mutating capability
-takes an optional idempotency key.
+(`before.deny_authorize`), except `ref-forbidden`, which always denies. Every capability but
+`ref-echo` is mutating and takes an optional idempotency key.
 
 ## Inputs and outputs
 
