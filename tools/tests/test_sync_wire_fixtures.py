@@ -46,12 +46,13 @@ class SyncWireFixturesTest(unittest.TestCase):
             code = sync.main(list(args))
         return code, out.getvalue(), err.getvalue()
 
-    def test_consumers_are_the_php_core_and_go_cli_copies(self):
+    def test_consumers_are_the_php_core_go_cli_and_rust_crate_copies(self):
         self.assertEqual(
             [str(c) for c in sync.CONSUMERS],
             [
                 "packages/laravel-capabilities/tests/Fixtures/wire/v1",
                 "packages/capabilities-cli/internal/api/testdata/wire/v1",
+                "packages/laravel-capabilities-rust/tests/fixtures/wire/v1",
             ],
         )
 
