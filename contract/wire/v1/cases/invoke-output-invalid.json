@@ -1,0 +1,40 @@
+{
+  "name": "invoke-output-invalid",
+  "reason": "Output that fails its schema is output_invalid with status 500, never a malformed success.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/capabilities/ref-bad-output",
+        "token": "a",
+        "body": {
+          "message": "hello"
+        }
+      },
+      "expect": {
+        "status": 500,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "output_invalid",
+            "message": "{{string}}",
+            "http_status": 500,
+            "cli_exit": 5,
+            "retryable": false
+          }
+        }
+      }
+    }
+  ],
+  "runs": {
+    "ref-bad-output": 1
+  }
+}

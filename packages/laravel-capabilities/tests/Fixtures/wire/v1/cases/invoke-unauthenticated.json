@@ -1,0 +1,40 @@
+{
+  "name": "invoke-unauthenticated",
+  "reason": "POST with an unknown token is unauthenticated and never runs.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/capabilities/ref-echo",
+        "token": "not-a-token",
+        "body": {
+          "message": "hello"
+        }
+      },
+      "expect": {
+        "status": 401,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "unauthenticated",
+            "message": "{{string}}",
+            "http_status": 401,
+            "cli_exit": 3,
+            "retryable": false
+          }
+        }
+      }
+    }
+  ],
+  "runs": {
+    "ref-echo": 0
+  }
+}

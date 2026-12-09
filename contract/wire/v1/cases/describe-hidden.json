@@ -1,0 +1,34 @@
+{
+  "name": "describe-hidden",
+  "reason": "A capability hidden from the caller's surface is not_found, the same as an unknown one.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities/ref-http-only",
+        "token": "a"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "not_found",
+            "message": "{{string}}",
+            "http_status": 404,
+            "cli_exit": 5,
+            "retryable": false
+          }
+        }
+      }
+    }
+  ]
+}

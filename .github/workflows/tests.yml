@@ -51,6 +51,9 @@ jobs:
       - name: Inventory tools unit tests
         run: python3 -m unittest discover -s tools/tests
 
+      - name: Wire contract fixture copies match contract/wire/v1
+        run: python3 tools/sync_wire_fixtures.py --check
+
       # Release ship path (version bump, flag matrix, squash base, CHANGELOG gate);
       # temp git fixtures only, no network.
       - name: Release ship-path self-test

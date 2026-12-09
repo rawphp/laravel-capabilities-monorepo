@@ -97,12 +97,12 @@ it('happy: pipeline position 07 is rate_limit [PIPE-001]', function () {
     expect(PipelineStages::ordered()[7])->toBe(PipelineStages::RATE_LIMIT);
 });
 
-it('edge: stage rate_limit runs after authorize [PIPE-001]', function () {
+it('edge: stage rate_limit runs after idempotency_lookup [PIPE-001]', function () {
     $h = PipelineHelpers::harness(['allowSystemCallers' => true]);
     $result = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), PipelineHelpers::options('http', ['idempotency_key' => 'ord-7']));
     expect($result->isOk())->toBeTrue();
     $stages = $h['registry']->lastStages();
-    $a = array_search('authorize', $stages, true);
+    $a = array_search('idempotency_lookup', $stages, true);
     $b = array_search('rate_limit', $stages, true);
     expect($a)->not->toBeFalse()->and($b)->not->toBeFalse()->and($b)->toBeGreaterThan($a);
 });
