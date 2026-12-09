@@ -92,7 +92,8 @@ step that names it, so a case never depends on a fixed idempotency key.
   `error.cli_exit`, `error.retryable`, `violations[].field`, `meta.caller`, `meta.capability`,
   `meta.idempotent_replay`, `data.api_version`, `data.capabilities[].name`, and `data` on
   success.
-- `{{string}}` matches any non-empty string; `message` and `request_id` always use it.
+- `{{string}}` matches any non-empty string; `message` always uses it. `meta.request_id` is
+  null unless the client sends a request id, so cases leave it out.
   `{{schema}}` matches any JSON object. Schema content is tested by the schema vectors below,
   not by cases.
 - `violations[].field` uses the PHP format (dot path, `lines.0.amount`). For a missing required

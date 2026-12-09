@@ -54,12 +54,6 @@ it('happy: every wire v1 case names itself and carries a one-line reason [RS-002
     }
 });
 
-it('happy: the PHP core replays wire v1 case', function (string $name) {
-    $case = WireReplay::cases()[$name];
-
-    expect((new WireReplay)->replay($case))->toBe([]);
-})->with(array_keys(WireReplay::cases()));
-
 it('happy: the PHP core replays every wire v1 case through the real registry and pipeline [RS-002]', function () {
     $failures = [];
     foreach (WireReplay::cases() as $name => $case) {
