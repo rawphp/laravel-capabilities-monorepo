@@ -45,6 +45,46 @@ function outerCatchReporter(): object
     return $reporter;
 }
 
+/**
+ * A rate limiter whose tooManyAttempts() throws whatever $throwable returns (null: allow).
+ *
+ * @param  Closure(): ?Throwable  $throwable
+ */
+function throwingRateLimiter(Closure $throwable): RateLimiter
+{
+    return new class($throwable) implements RateLimiter
+    {
+        public function __construct(private Closure $throwable) {}
+
+        public function tooManyAttempts(string $key, int $maxAttempts): bool
+        {
+            $e = ($this->throwable)();
+            if ($e !== null) {
+                throw $e;
+            }
+
+            return false;
+        }
+
+        public function hit(string $key, int $decaySeconds = 60): int
+        {
+            return 1;
+        }
+
+        public function remaining(string $key, int $maxAttempts): int
+        {
+            return $maxAttempts;
+        }
+
+        public function availableIn(string $key): int
+        {
+            return 0;
+        }
+
+        public function clear(string $key): void {}
+    };
+}
+
 afterEach(function () {
     Container::setInstance(null);
 });
@@ -73,36 +113,9 @@ it('happy: a claimed idempotency key is released as a stored failure, so a retry
     outerCatchReporter();
     $throw = true;
     // Authorize runs before the claim now, so a stage after the claim throws instead.
-    $limiter = new class($throw) implements RateLimiter
-    {
-        public function __construct(public bool &$throw) {}
-
-        public function tooManyAttempts(string $key, int $maxAttempts): bool
-        {
-            if ($this->throw) {
-                throw new LogicException('transient');
-            }
-
-            return false;
-        }
-
-        public function hit(string $key, int $decaySeconds = 60): int
-        {
-            return 1;
-        }
-
-        public function remaining(string $key, int $maxAttempts): int
-        {
-            return $maxAttempts;
-        }
-
-        public function availableIn(string $key): int
-        {
-            return 0;
-        }
-
-        public function clear(string $key): void {}
-    };
+    $limiter = throwingRateLimiter(function () use (&$throw) {
+        return $throw ? new LogicException('transient') : null;
+    });
     $h = PipelineHelpers::harness(['rate_limiter' => $limiter]);
     $options = PipelineHelpers::options('http', ['idempotency_key' => 'idem-outer-1']);
 
@@ -119,30 +132,7 @@ it('happy: a claimed idempotency key is released as a stored failure, so a retry
 
 it('fail: a rate limiter that throws is sanitised the same way and run() is not called [L-009]', function () {
     $reporter = outerCatchReporter();
-    $limiter = new class implements RateLimiter
-    {
-        public function tooManyAttempts(string $key, int $maxAttempts): bool
-        {
-            throw new RuntimeException('redis: connection refused at 10.0.0.9:6379');
-        }
-
-        public function hit(string $key, int $decaySeconds = 60): int
-        {
-            return 1;
-        }
-
-        public function remaining(string $key, int $maxAttempts): int
-        {
-            return $maxAttempts;
-        }
-
-        public function availableIn(string $key): int
-        {
-            return 0;
-        }
-
-        public function clear(string $key): void {}
-    };
+    $limiter = throwingRateLimiter(fn () => new RuntimeException('redis: connection refused at 10.0.0.9:6379'));
     $h = PipelineHelpers::harness(['rate_limiter' => $limiter]);
 
     $result = $h['registry']->invoke($h['name'], PipelineHelpers::validInput(), PipelineHelpers::options());
@@ -181,30 +171,7 @@ it('edge: when the failure finish itself throws, the caller still gets the inter
         }
     };
     // Authorize runs before the claim now, so a stage after the claim throws instead.
-    $limiter = new class implements RateLimiter
-    {
-        public function tooManyAttempts(string $key, int $maxAttempts): bool
-        {
-            throw new RuntimeException('boom');
-        }
-
-        public function hit(string $key, int $decaySeconds = 60): int
-        {
-            return 1;
-        }
-
-        public function remaining(string $key, int $maxAttempts): int
-        {
-            return $maxAttempts;
-        }
-
-        public function availableIn(string $key): int
-        {
-            return 0;
-        }
-
-        public function clear(string $key): void {}
-    };
+    $limiter = throwingRateLimiter(fn () => new RuntimeException('boom'));
     $h = PipelineHelpers::harness(['rate_limiter' => $limiter]);
     $h['registry']->withIdempotencyStore($store);
 
