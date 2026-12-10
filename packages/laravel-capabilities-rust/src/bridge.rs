@@ -234,7 +234,7 @@ pub fn handler<U: Actor>(api: &Arc<Api<U>>, route: &BridgeRoute) -> RouteHandler
 }
 
 /// Register `routes` on `router`, each served by its [`handler`].
-pub fn register<U: Actor>(router: &mut Router, api: &Arc<Api<U>>, routes: &[BridgeRoute]) {
+pub(crate) fn register<U: Actor>(router: &mut Router, api: &Arc<Api<U>>, routes: &[BridgeRoute]) {
     for route in routes {
         let handler = handler(api, route);
         router.on(

@@ -207,7 +207,7 @@ impl<U: Actor> Mount<U> {
     }
 
     /// Add the routes to `router`.
-    pub fn register(&self, router: &mut Router) {
+    fn register(&self, router: &mut Router) {
         bridge::register(router, &self.api, &self.routes);
     }
 
