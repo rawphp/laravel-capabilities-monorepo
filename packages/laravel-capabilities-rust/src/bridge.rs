@@ -2,18 +2,22 @@
 //! conversions from a Laravel `Request` to an [`ApiRequest`] and from an [`ApiResponse`] back to
 //! a Laravel `Response`.
 //!
-//! Every route is served by the same handler, which hands the request to [`Api::handle`]. The
+//! Every route is served by a [`RouteHandler`], which hands the request to [`Api::handle`]. The
 //! API authenticates the bearer token itself, so a missing or bad token is the `unauthenticated`
 //! envelope and never a framework 401.
 
 use std::sync::Arc;
 
-use laravel::http::{Json, Method, Request, Response};
+use laravel::axum::body::Body;
+use laravel::axum::extract::Request as RawRequest;
+use laravel::axum::http::Request as HttpRequest;
+use laravel::http::{IntoResponse, Json, Method, Request, Response, StatusCode, header};
 use laravel::routing::Router;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::api::{Api, ApiRequest, ApiResponse};
 use crate::capability::Actor;
+use crate::error::{ErrorCode, Failure, Violation};
 use crate::surface::Surfaces;
 
 /// The prefix used when the configured one is empty.
@@ -30,6 +34,14 @@ pub struct BridgeRoute {
     pub path: String,
     /// Whether the API answers `unauthenticated` without a valid bearer token.
     pub requires_token: bool,
+}
+
+impl BridgeRoute {
+    /// How many segments the path has. The handler keeps that many from the end of the request
+    /// path, which drops the app's `api` prefix whatever it is.
+    pub fn segments(&self) -> usize {
+        self.path.split('/').filter(|part| !part.is_empty()).count()
+    }
 }
 
 /// The prefix with empty segments and surrounding slashes dropped; empty is `capabilities`.
@@ -80,37 +92,85 @@ pub fn routes(prefix: &str, surfaces: Surfaces) -> Vec<BridgeRoute> {
         .collect()
 }
 
-/// The request as the API sees it. The path keeps its last `segments` segments, which drops the
-/// app's `api` prefix whatever it is, and its query. Every UTF-8 header is copied. A body that
-/// was loaded and parses as JSON is the body; any other body is none, which the API reads as
-/// `{}`.
-pub fn to_api_request(request: &Request, segments: usize) -> ApiRequest {
+/// What a request's body is to the API, read the way the PHP bridge reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestBody {
+    /// No body, an empty one, a JSON scalar, or a body that does not look like JSON. The API
+    /// reads it as `{}`.
+    None,
+    /// A JSON object or list.
+    Json(Value),
+    /// A body that looks like JSON (a JSON content type, or text that starts with `{` or `[`)
+    /// but does not parse. Invoke answers it `validation_failed`.
+    Malformed,
+}
+
+/// The body of a request whose input was loaded. A body never read is [`RequestBody::None`].
+pub fn request_body(request: &Request) -> RequestBody {
+    let Some(bytes) = request.content().filter(|bytes| !bytes.is_empty()) else {
+        return RequestBody::None;
+    };
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => RequestBody::Json(value),
+        Ok(_) => RequestBody::None,
+        Err(_) if looks_like_json(request, bytes) => RequestBody::Malformed,
+        Err(_) => RequestBody::None,
+    }
+}
+
+/// PHP's `looksLikeJson`: a content type that names JSON, or text that opens an object or list.
+fn looks_like_json(request: &Request, bytes: &[u8]) -> bool {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    content_type.to_ascii_lowercase().contains("json")
+        || matches!(bytes.trim_ascii_start().first(), Some(b'{' | b'['))
+}
+
+/// The request's path with only its last `segments` segments, which drops the app's `api`
+/// prefix whatever it is.
+fn api_path(request: &Request, segments: usize) -> String {
     let parts: Vec<&str> = request
         .uri()
         .path()
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
-    let mut path = format!(
+    format!(
         "/{}",
         parts[parts.len().saturating_sub(segments)..].join("/")
-    );
-    if let Some(query) = request.uri().query() {
-        path = format!("{path}?{query}");
-    }
-    let mut api_request = ApiRequest::new(request.method().as_str(), path);
+    )
+}
+
+/// `api_request` with every UTF-8 header of `request`.
+fn with_headers(mut api_request: ApiRequest, request: &Request) -> ApiRequest {
     for (name, value) in request.headers() {
         if let Ok(value) = value.to_str() {
             api_request = api_request.with_header(name.as_str(), value);
         }
     }
-    let body = request
-        .content()
-        .filter(|bytes| !bytes.is_empty())
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-    match body {
-        Some(body) => api_request.with_body(body),
-        None => api_request,
+    api_request
+}
+
+/// The request as the API sees it: the path keeps its last `segments` segments and its query,
+/// and every UTF-8 header is copied. HEAD is GET, as the router serves it. A JSON object or list
+/// is the body; anything else is none, which the API reads as `{}`.
+pub fn to_api_request(request: &Request, segments: usize) -> ApiRequest {
+    let mut path = api_path(request, segments);
+    if let Some(query) = request.uri().query() {
+        path = format!("{path}?{query}");
+    }
+    let method = if request.method() == Method::HEAD {
+        Method::GET
+    } else {
+        request.method().clone()
+    };
+    let api_request = with_headers(ApiRequest::new(method.as_str(), path), request);
+    match request_body(request) {
+        RequestBody::Json(body) => api_request.with_body(body),
+        RequestBody::None | RequestBody::Malformed => api_request,
     }
 }
 
@@ -119,47 +179,102 @@ pub fn from_api_response(response: ApiResponse) -> Response {
     Response::new(Json(response.body)).with_status(response.status)
 }
 
-/// Answer one Laravel request with the API.
-pub async fn serve<U: Actor>(api: &Api<U>, segments: usize, request: Request) -> Response {
-    from_api_response(api.handle(to_api_request(&request, segments)).await)
+/// The handler that serves `route` with `api`.
+pub fn handler<U: Actor>(api: &Arc<Api<U>>, route: &BridgeRoute) -> RouteHandler<U> {
+    RouteHandler {
+        api: api.clone(),
+        segments: route.segments(),
+        invoke: route.key == "invoke",
+    }
 }
 
-/// Register `routes` on `router`, each served by `api`.
+/// Register `routes` on `router`, each served by its [`handler`].
 pub fn register<U: Actor>(router: &mut Router, api: &Arc<Api<U>>, routes: &[BridgeRoute]) {
     for route in routes {
-        let handler = Handler {
-            api: api.clone(),
-            segments: route
-                .path
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .count(),
-        };
+        let handler = handler(api, route);
         router.on(
             std::slice::from_ref(&route.method),
             &route.path,
-            move |request: Request| handler.serve(request),
+            move |request: RawRequest| handler.serve(request),
         );
     }
 }
 
-/// The handler of one route: the API and how many trailing path segments it reads.
-struct Handler<U> {
+/// The handler of one route: the API, how many trailing path segments it reads, and whether it
+/// is the invoke route, the one route that answers a malformed body.
+pub struct RouteHandler<U> {
     api: Arc<Api<U>>,
     segments: usize,
+    invoke: bool,
 }
 
-impl<U> Clone for Handler<U> {
+impl<U> Clone for RouteHandler<U> {
     fn clone(&self) -> Self {
         Self {
             api: self.api.clone(),
             segments: self.segments,
+            invoke: self.invoke,
         }
     }
 }
 
-impl<U: Actor> Handler<U> {
-    async fn serve(self, request: Request) -> Response {
-        serve(&self.api, self.segments, request).await
+impl<U: Actor> RouteHandler<U> {
+    /// Load the body under the app's limits and answer with the API. A body over a limit is the
+    /// framework's error. A body that looks like JSON but does not parse is `validation_failed`
+    /// on the invoke route, once the token is known good, as in PHP; other routes ignore it.
+    pub async fn serve(self, request: RawRequest) -> Response {
+        let (parts, body) = request.into_parts();
+        let mut loaded = Request::from_http(HttpRequest::from_parts(parts.clone(), body));
+        let malformed = match loaded.load_input().await {
+            Ok(()) => request_body(&loaded) == RequestBody::Malformed,
+            Err(error) if error.status() == StatusCode::BAD_REQUEST => {
+                loaded = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
+                true
+            }
+            Err(error) => return error.into_response(),
+        };
+        let api_request = to_api_request(&loaded, self.segments);
+        if malformed && self.invoke {
+            return from_api_response(self.malformed(&loaded).await);
+        }
+        from_api_response(self.api.handle(api_request).await)
+    }
+
+    /// The answer to a malformed invoke body: the token check's answer when it fails, else
+    /// `validation_failed` for the named capability. The token is checked by asking the API for
+    /// `health` with the same headers, so the answer is the API's own.
+    async fn malformed(&self, request: &Request) -> ApiResponse {
+        let path = api_path(request, self.segments);
+        let (prefix, name) = path.rsplit_once('/').unwrap_or_default();
+        let probe = self
+            .api
+            .handle(with_headers(
+                ApiRequest::new("GET", format!("{prefix}/health")),
+                request,
+            ))
+            .await;
+        if probe.status != 200 {
+            return probe;
+        }
+        let failure = Failure::new(ErrorCode::ValidationFailed, "Malformed JSON body.")
+            .with_violations(vec![Violation::new("body", "invalid_json")]);
+        let mut meta = probe.body["meta"].clone();
+        meta["capability"] = json!(name);
+        meta["idempotent_replay"] = json!(false);
+        ApiResponse {
+            status: failure.http_status,
+            body: json!({
+                "ok": false,
+                "error": {
+                    "code": failure.code,
+                    "message": failure.message,
+                    "http_status": failure.http_status,
+                    "cli_exit": failure.cli_exit(),
+                    "retryable": failure.retryable,
+                    "violations": failure.violations,
+                },
+                "meta": meta,
+            }),
+        }
     }
 }

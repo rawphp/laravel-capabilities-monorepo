@@ -11,6 +11,8 @@ pub struct CapabilitiesConfig {
     #[env("CAPABILITIES_PREFIX", default = "capabilities")]
     pub prefix: String,
     /// The surfaces enabled for every capability. Without `http` and `cli` no route is served.
+    /// The env reads a blank, `null` or `(empty)` value as unset, which is the default; to serve
+    /// no routes, name only surfaces that serve none, such as `artisan`.
     #[env(
         "CAPABILITIES_SURFACES",
         separator = ",",

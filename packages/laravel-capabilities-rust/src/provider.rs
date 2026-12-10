@@ -23,9 +23,12 @@ use crate::surface::Surfaces;
 /// `add` is the one registration path. The app passes the provider to
 /// `Application::with_providers`; its `register` hook adds the nine routes to the `api` group
 /// when the `http` or `cli` surface is on, and its `boot` hook fails on a bad config or
-/// capability. Tokens and idempotency rows live in memory unless the app passes its own stores.
+/// capability. Idempotency rows live in memory unless the app passes its own store. Tokens are
+/// resolved by [`in_memory_tokens`](Self::in_memory_tokens), where the app issues them, unless it
+/// passes its own resolver.
 pub struct CapabilitiesServiceProvider<U> {
     builder: RegistryBuilder<U>,
+    memory_tokens: Arc<InMemoryTokenResolver<U>>,
     tokens: Option<Arc<dyn TokenResolver<U>>>,
     idempotency: Option<Arc<dyn IdempotencyStore>>,
     boot_error: Mutex<Option<BootError>>,
@@ -35,6 +38,7 @@ impl<U> Default for CapabilitiesServiceProvider<U> {
     fn default() -> Self {
         Self {
             builder: RegistryBuilder::default(),
+            memory_tokens: Arc::new(InMemoryTokenResolver::new()),
             tokens: None,
             idempotency: None,
             boot_error: Mutex::new(None),
@@ -54,7 +58,12 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         self
     }
 
-    /// Resolve bearer tokens with `tokens` instead of an in-memory resolver.
+    /// The resolver that serves when the app passes none: issue tokens on it.
+    pub fn in_memory_tokens(&self) -> &Arc<InMemoryTokenResolver<U>> {
+        &self.memory_tokens
+    }
+
+    /// Resolve bearer tokens with `tokens` instead of [`in_memory_tokens`](Self::in_memory_tokens).
     pub fn tokens(mut self, tokens: Arc<dyn TokenResolver<U>>) -> Self {
         self.tokens = Some(tokens);
         self
@@ -83,7 +92,7 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         let tokens = self
             .tokens
             .clone()
-            .unwrap_or_else(|| Arc::new(InMemoryTokenResolver::new()));
+            .unwrap_or_else(|| self.memory_tokens.clone());
         let bus = CapabilityBus::new(registry, store);
         let prefix = bridge::normalize_prefix(&config.prefix);
         let api = Arc::new(Api::new(bus.clone(), tokens).with_prefix(&prefix));
