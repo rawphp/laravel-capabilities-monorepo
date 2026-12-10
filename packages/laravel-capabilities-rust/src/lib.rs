@@ -16,9 +16,12 @@ pub mod bridge;
 mod bus;
 mod capability;
 mod config;
+mod console;
 mod error;
 mod idempotency;
 mod in_memory;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+mod laravel_db;
 mod provider;
 mod registry;
 mod schema;
@@ -35,12 +38,19 @@ pub use idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, InMemoryIdempotencyStore,
     StoredOutcome,
 };
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+pub use laravel_db::LaravelDb;
 pub use provider::{CapabilitiesServiceProvider, Mount};
 pub use registry::{CapabilityEntry, Registry, RegistryBuilder, RegistryConfig};
 pub use surface::{Caller, Surfaces};
 
 /// A boxed, sendable future, the return type of the object-safe store and resolver traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+// `migrations()`: the `capability_tokens` and `capability_idempotency` migrations. The provider
+// adds them to the app's; `migrate` runs them together, in filename order.
+laravel::db::migrations!(pub fn migrations = "database/migrations");
 
 /// What a capability definition needs in scope.
 pub mod prelude {
