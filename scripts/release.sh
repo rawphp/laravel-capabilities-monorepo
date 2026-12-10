@@ -53,7 +53,8 @@
 #   9. cargo llvm-cov --features mysql,postgres,sqlite
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
-#   Refused up front unless rustc is the toolchain the CI Rust job pins
+#   Refused before any cargo command runs unless rustc is the toolchain the CI
+#   Rust job pins
 #   (tests/ui/*.stderr records that compiler's exact diagnostics).
 #
 # Matches CI: .github/workflows/tests.yml (split is blocked until these are green).
