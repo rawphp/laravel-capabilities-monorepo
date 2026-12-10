@@ -46,8 +46,8 @@ fn the_config_defaults_match_the_spec() {
 
 #[test]
 fn a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes() {
-    // The env treats a blank value as unset, so an app that wants no routes says `none`, or
-    // names only surfaces that serve none.
+    // The env treats a blank value as unset, so an app that wants no routes names only surfaces
+    // that serve none.
     for blank in ["", "null", "(empty)"] {
         let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", blank)]));
         assert_eq!(config.surfaces, ["http", "cli", "artisan"], "{blank:?}");
@@ -232,24 +232,14 @@ fn the_registry_still_builds_with_the_one_registration_path() {
 }
 
 #[test]
-fn a_surfaces_env_of_none_enables_no_surface_and_serves_no_routes() {
-    for none in ["none", " none "] {
-        let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", none)]));
-        assert!(config.registry_config().surfaces.is_empty(), "{none:?}");
-        let mount = provider().mount(&config).expect("mounts");
-        assert!(mount.routes().is_empty());
-        assert!(mount.bus().registry().global_surfaces().is_empty());
-        let mut routing = Routing::default();
-        provider().install(&config, &mut routing).expect("installs");
-        assert_eq!(format!("{routing:?}"), "Routing { files: 0, .. }");
+fn none_is_an_unknown_surface_like_any_other_name() {
+    for surfaces in ["none", "none,http"] {
+        let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", surfaces)]));
+        let error = provider().mount(&config).err().expect("mount fails");
+        assert_eq!(
+            error,
+            BootError::UnknownSurface("none".to_string()),
+            "{surfaces}"
+        );
     }
-}
-
-#[test]
-fn none_named_with_another_surface_is_an_unknown_surface() {
-    let error = provider()
-        .mount(&config(&["none", "http"]))
-        .err()
-        .expect("mount fails");
-    assert_eq!(error, BootError::UnknownSurface("none".to_string()));
 }

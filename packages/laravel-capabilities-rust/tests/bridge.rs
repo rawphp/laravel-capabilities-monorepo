@@ -660,6 +660,15 @@ async fn a_malformed_json_body_without_a_token_is_unauthenticated() {
         )
         .await,
     );
+    assert_unauthenticated(
+        app.raw(
+            "/api/capabilities/ref-echo",
+            "application/json; charset=utf-8",
+            None,
+            "{bad",
+        )
+        .await,
+    );
     assert_eq!(app.probe.total_runs(), 0);
 }
 
@@ -697,6 +706,9 @@ async fn a_malformed_json_body_is_validation_failed_and_never_runs() {
         ("application/json", "{\"message\":"),
         ("text/plain", "{bad"),
         ("application/vnd.api+json", "nope"),
+        ("application/json; charset=utf-8", "{bad"),
+        ("Application/JSON ; charset=utf-8", "{bad"),
+        ("application/vnd.api+json; ext=x", "nope"),
     ] {
         assert_malformed(
             app.raw(
@@ -750,14 +762,22 @@ async fn a_plain_text_body_is_no_body_and_the_capability_sees_an_empty_object() 
     assert_eq!(app.probe.total_runs(), 0);
 }
 
+/// A JSON body over the framework's default 2 MB body limit.
+fn over_the_limit() -> Vec<u8> {
+    let mut body = b"{\"message\":\"".to_vec();
+    body.extend(std::iter::repeat_n(b'a', 3 * 1024 * 1024));
+    body.extend(b"\"}");
+    body
+}
+
+const BROKEN_MULTIPART: &[u8] = b"--XyZ\r\nno headers and no end";
+
 #[tokio::test]
 async fn a_body_over_the_limit_is_the_frameworks_413() {
     let app = app();
     let token = app.tokens.issue(user(1), "cli", None);
     let bearer = format!("Bearer {token}");
-    let mut body = b"{\"message\":\"".to_vec();
-    body.extend(std::iter::repeat_n(b'a', 3 * 1024 * 1024));
-    body.extend(b"\"}");
+    let body = over_the_limit();
     let route = route_for(app.mount.routes(), "POST", "/api/capabilities/ref-echo");
     let response = bridge::handler(app.mount.api(), route)
         .serve(raw_request(
@@ -962,7 +982,7 @@ async fn a_broken_multipart_body_is_the_frameworks_400_not_malformed_json() {
                 ("content-type", MULTIPART),
                 ("authorization", bearer.as_str()),
             ],
-            b"--XyZ\r\nno headers and no end".to_vec(),
+            BROKEN_MULTIPART.to_vec(),
         ))
         .await
         .into_http();
@@ -1049,4 +1069,56 @@ async fn the_malformed_answer_has_the_shape_of_the_apis_own_validation_failed() 
         keys(&malformed["error"]["violations"][0]),
         keys(&api_answer["error"]["violations"][0])
     );
+}
+
+#[tokio::test]
+async fn a_body_the_framework_refuses_is_unauthenticated_without_a_token() {
+    let app = app();
+    let uri = "/api/capabilities/ref-echo";
+    for token in [None, Some("Bearer not-a-token")] {
+        for (content_type, body) in [
+            ("application/json", over_the_limit()),
+            (MULTIPART, BROKEN_MULTIPART.to_vec()),
+        ] {
+            let mut headers = vec![("content-type", content_type)];
+            if let Some(token) = token {
+                headers.push(("authorization", token));
+            }
+            assert_unauthenticated(serve(&app.mount, "POST", uri, &headers, body).await);
+        }
+    }
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_route_that_reads_no_body_never_loads_it() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let json = ("content-type", "application/json");
+    let multipart = ("content-type", MULTIPART);
+
+    for uri in ["/api/capabilities", "/api/capabilities/health"] {
+        assert_unauthenticated(serve(&app.mount, "GET", uri, &[json], over_the_limit()).await);
+        for (content_type, body) in [
+            (json, over_the_limit()),
+            (multipart, BROKEN_MULTIPART.to_vec()),
+        ] {
+            let headers = [content_type, ("authorization", bearer.as_str())];
+            let (status, body) = serve(&app.mount, "GET", uri, &headers, body).await;
+            assert_eq!(status, 200, "{uri}: {body}");
+            assert_eq!(body["ok"], true, "{uri}");
+        }
+    }
+    let (status, body) = serve(
+        &app.mount,
+        "POST",
+        "/api/capabilities/auth/token",
+        &[json],
+        over_the_limit(),
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+    assert_eq!(app.probe.total_runs(), 0);
 }
