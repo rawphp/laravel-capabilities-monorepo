@@ -98,6 +98,72 @@ async fn an_app_serves_the_routes_under_the_configured_prefix() {
     );
 }
 
+/// The nine routes the provider registers, with a body for each POST.
+const NINE_ROUTES: [(&str, &str); 9] = [
+    ("GET", "/api/capabilities"),
+    ("GET", "/api/capabilities/health"),
+    ("POST", "/api/capabilities/auth/token"),
+    ("POST", "/api/capabilities/auth/device"),
+    ("GET", "/api/capabilities/auth/callback"),
+    ("POST", "/api/capabilities/approvals/1/accept"),
+    ("POST", "/api/capabilities/approvals/1/reject"),
+    ("GET", "/api/capabilities/ref-echo"),
+    ("POST", "/api/capabilities/ref-echo"),
+];
+
+#[tokio::test]
+async fn an_app_registers_the_nine_routes_and_each_answers_the_api_envelope() {
+    let (app, _, token) = app(&[]);
+    for (method, uri) in NINE_ROUTES {
+        let response = match method {
+            "GET" => app.get(uri).token(&token).await,
+            _ => app.post(uri).token(&token).json(json!({})).await,
+        };
+        // A route the router does not know answers no envelope.
+        let body: serde_json::Value = serde_json::from_str(&response.text())
+            .unwrap_or_else(|_| panic!("{method} {uri}: {}", response.text()));
+        assert!(body.get("ok").is_some(), "{method} {uri}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_serves_the_routes_under_its_own_api_prefix() {
+    let probe = Arc::new(Probe::default());
+    let provider = CapabilitiesServiceProvider::<User>::new().add(RefEcho(probe));
+    let token = provider.in_memory_tokens().issue(user(1), "cli", None);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api_prefix("/v2");
+        })
+        .with_providers(|providers| {
+            providers.add(provider);
+        })
+        .create();
+    let response = app.get("/v2/capabilities/health").token(&token).await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_eq!(
+        app.get("/api/capabilities/health")
+            .token(&token)
+            .await
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn an_app_with_neither_http_nor_cli_registers_no_route() {
+    let (app, _, token) = app(&[("CAPABILITIES_SURFACES", "artisan")]);
+    app.boot().await.expect("boots");
+    for (method, uri) in NINE_ROUTES {
+        let response = match method {
+            "GET" => app.get(uri).token(&token).await,
+            _ => app.post(uri).token(&token).json(json!({})).await,
+        };
+        assert_eq!(response.status(), 404, "{method} {uri}");
+    }
+}
+
 #[tokio::test]
 async fn an_app_with_an_unknown_surface_fails_to_boot() {
     let (app, _, _) = app(&[("CAPABILITIES_SURFACES", "http,sms")]);

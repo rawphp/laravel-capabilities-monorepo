@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use laravel::config::{Config, Env};
 use laravel::foundation::ServiceProvider;
-use laravel::routing::Routing;
 use laravel_capabilities::{
     BootError, CapabilitiesConfig, CapabilitiesServiceProvider, InMemoryIdempotencyStore,
     RegistryConfig,
@@ -131,72 +130,6 @@ fn the_mount_routes_follow_the_configured_prefix() {
 fn without_http_or_cli_the_mount_has_no_routes() {
     let mount = provider().mount(&config(&["artisan"])).expect("mounts");
     assert!(mount.routes().is_empty());
-}
-
-fn registered(routing: Routing) -> String {
-    format!("{:?}", routing.collect())
-}
-
-#[test]
-fn install_registers_the_nine_routes_in_the_api_group() {
-    let mut routing = Routing::default();
-    provider()
-        .install(&CapabilitiesConfig::default(), &mut routing)
-        .expect("installs");
-    assert_eq!(format!("{routing:?}"), "Routing { files: 1, .. }");
-
-    let routes = registered(routing);
-    for uri in [
-        "\"/api/capabilities\"",
-        "\"/api/capabilities/health\"",
-        "\"/api/capabilities/auth/token\"",
-        "\"/api/capabilities/auth/device\"",
-        "\"/api/capabilities/auth/callback\"",
-        "\"/api/capabilities/approvals/{id}/accept\"",
-        "\"/api/capabilities/approvals/{id}/reject\"",
-        "\"/api/capabilities/{name}\"",
-    ] {
-        assert!(routes.contains(&format!("uri: {uri}")), "{uri} in {routes}");
-    }
-    assert_eq!(
-        routes.matches("group: Some(Api)").count(),
-        9 + 1,
-        "{routes}"
-    );
-}
-
-#[test]
-fn install_follows_the_apps_api_prefix() {
-    let mut routing = Routing::default();
-    routing.api_prefix("/v2");
-    provider()
-        .install(&CapabilitiesConfig::default(), &mut routing)
-        .expect("installs");
-    let routes = registered(routing);
-    assert!(
-        routes.contains("uri: \"/v2/capabilities/{name}\""),
-        "{routes}"
-    );
-}
-
-#[test]
-fn without_http_or_cli_install_registers_no_route_file() {
-    let mut routing = Routing::default();
-    provider()
-        .install(&config(&["artisan"]), &mut routing)
-        .expect("installs");
-    assert_eq!(format!("{routing:?}"), "Routing { files: 0, .. }");
-    assert!(!registered(routing).contains("uri:"));
-}
-
-#[test]
-fn an_unknown_surface_fails_install_and_registers_nothing() {
-    let mut routing = Routing::default();
-    let error = provider()
-        .install(&config(&["http", "sms"]), &mut routing)
-        .expect_err("install fails");
-    assert_eq!(error, BootError::UnknownSurface("sms".to_string()));
-    assert_eq!(format!("{routing:?}"), "Routing { files: 0, .. }");
 }
 
 #[test]

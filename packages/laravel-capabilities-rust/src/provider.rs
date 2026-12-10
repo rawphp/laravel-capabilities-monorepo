@@ -132,17 +132,6 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         })
     }
 
-    /// Mount for `config` and add its routes to the `api` group. Without the `http` or `cli`
-    /// surface no route file is added.
-    pub fn install(
-        &self,
-        config: &CapabilitiesConfig,
-        routing: &mut Routing,
-    ) -> Result<(), BootError> {
-        self.mount(config)?.add_routes(routing);
-        Ok(())
-    }
-
     /// Mount for the app's config and register the routes, the bus, the commands, the daily
     /// prune and the migrations. An error registers nothing and is kept for
     /// [`boot_result`](Self::boot_result).

@@ -3753,11 +3753,8 @@ def build_catalog() -> list[FileSpec]:
         "tests/provider.rs": [
             ("an_unknown_surface_fails_mount", "RS-005"),
             ("a_bad_capability_fails_mount", "RS-005"),
-            ("an_unknown_surface_fails_install_and_registers_nothing", "RS-005"),
-            ("register_reads_the_section_and_boot_reports_its_error", "RS-005"),
             ("none_is_an_unknown_surface_like_any_other_name", "RS-005"),
             ("without_http_or_cli_the_mount_has_no_routes", "RS-015"),
-            ("without_http_or_cli_install_registers_no_route_file", "RS-015"),
             ("a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes", "RS-015"),
             ("the_registry_still_builds_with_the_one_registration_path", "RS-015"),
         ],
@@ -3835,6 +3832,8 @@ def build_catalog() -> list[FileSpec]:
             ("mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_update", "RS-010"),
             ("postgres_and_sqlite_take_over_only_an_expired_completed_row_in_the_same_upsert", "RS-010"),
             ("prune_deletes_only_expired_completed_rows", "RS-010"),
+            ("prune_deletes_in_batches_of_a_thousand_until_one_comes_back_short", "RS-010"),
+            ("an_identity_ending_in_a_space_is_a_store_error_before_any_statement", "RS-010"),
             ("the_bus_claims_runs_and_completes_once_through_sql", "RS-010"),
             ("the_bus_replays_a_completed_row_with_the_same_hash_without_running", "RS-010"),
             ("the_bus_answers_conflict_for_a_completed_row_with_another_hash", "RS-010"),
@@ -3855,6 +3854,7 @@ def build_catalog() -> list[FileSpec]:
             ("capabilities_token_rejects_a_caller_other_than_cli_or_http", "RS-013"),
             ("an_app_serves_invoke_through_its_router_and_runs_the_capability_once", "RS-015"),
             ("capabilities_run_goes_through_the_apps_bus_so_its_config_applies", "RS-015"),
+            ("an_app_with_neither_http_nor_cli_registers_no_route", "RS-015"),
         ],
     }
     for relpath, rows in rust_rows.items():

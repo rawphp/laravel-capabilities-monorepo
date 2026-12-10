@@ -5863,14 +5863,12 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: callers_name_their_surface [RS-009]
 - [x] rust: the_provider_holds_the_one_registration_path [RS-015]
 
-### `tests/provider.rs` (8)
+### `tests/provider.rs` (6)
 
 - [x] rust: an_unknown_surface_fails_mount [RS-005]
 - [x] rust: a_bad_capability_fails_mount [RS-005]
-- [x] rust: an_unknown_surface_fails_install_and_registers_nothing [RS-005]
 - [x] rust: none_is_an_unknown_surface_like_any_other_name [RS-005]
 - [x] rust: without_http_or_cli_the_mount_has_no_routes [RS-015]
-- [x] rust: without_http_or_cli_install_registers_no_route_file [RS-015]
 - [x] rust: a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes [RS-015]
 - [x] rust: the_registry_still_builds_with_the_one_registration_path [RS-015]
 
@@ -5965,7 +5963,7 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: the_default_token_is_32_os_random_bytes_as_lowercase_hex [RS-013]
 - [x] rust: issue_rejects_any_caller_but_cli_and_http_before_any_statement [RS-013]
 
-### `tests/app.rs` (11)
+### `tests/app.rs` (12)
 
 - [x] rust: an_app_with_an_unknown_surface_fails_to_boot [RS-005]
 - [x] rust: an_app_answers_a_malformed_invoke_body_validation_failed [RS-007]
@@ -5978,3 +5976,4 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: capabilities_token_rejects_a_caller_other_than_cli_or_http [RS-013]
 - [x] rust: an_app_serves_invoke_through_its_router_and_runs_the_capability_once [RS-015]
 - [x] rust: capabilities_run_goes_through_the_apps_bus_so_its_config_applies [RS-015]
+- [x] rust: an_app_with_neither_http_nor_cli_registers_no_route [RS-015]
