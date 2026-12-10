@@ -11,6 +11,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
 ### Fixed
 
 - **Security: `authorize` now runs before the idempotency lookup and claim (D-005).** The
