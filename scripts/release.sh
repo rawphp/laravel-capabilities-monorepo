@@ -53,6 +53,8 @@
 #   9. cargo llvm-cov --features mysql,postgres,sqlite
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
+#   Refused up front unless rustc is the toolchain the CI Rust job pins
+#   (tests/ui/*.stderr records that compiler's exact diagnostics).
 #
 # Matches CI: .github/workflows/tests.yml (split is blocked until these are green).
 
@@ -107,7 +109,8 @@ Quality gates (every real release; skip flags are dry-run only):
      cargo test --features mysql,postgres,sqlite
   9. cargo llvm-cov --features mysql,postgres,sqlite
        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
-     (needs cargo-llvm-cov + the llvm-tools-preview rustup component)
+     (needs the rustc the CI Rust job pins in .github/workflows/tests.yml,
+      cargo-llvm-cov + the llvm-tools-preview rustup component)
 
 Version argument:
   patch (default)  v0.1.0 → v0.1.1  (first release: v0.1.0)
@@ -441,7 +444,7 @@ else
   printf '    - cli: SKIPPED (--skip-cli, dry-run only)\n'
 fi
 if [[ "$SKIP_RUST" -eq 0 ]]; then
-  printf '    - rust: cargo fmt --check + clippy + test + llvm-cov --fail-under-lines 95 (plain and --features mysql,postgres,sqlite)\n'
+  printf '    - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95\n'
 else
   printf '    - rust: SKIPPED (--skip-rust, dry-run only)\n'
 fi
@@ -581,12 +584,28 @@ run_cli_gates() {
 }
 
 run_rust_gates() {
-  log "Rust: cargo fmt --check + clippy + test + llvm-cov (plain and --features mysql,postgres,sqlite)"
+  log "Rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov"
   if ! command -v cargo >/dev/null; then
     fail "cargo not found on PATH (required for laravel-capabilities-rust gates)"
   fi
   if [[ ! -d "$ROOT/packages/laravel-capabilities-rust" ]]; then
     fail "packages/laravel-capabilities-rust missing"
+  fi
+  # CI pins rustc because tests/ui/*.stderr records its exact diagnostics, so
+  # another compiler can fail (or pass) what CI would not. Read the pin from the
+  # workflow rather than copying it here.
+  local ci_toolchain rustc_version
+  ci_toolchain="$(awk '
+    /^  rust:/ { in_job = 1; next }
+    in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+    in_job && /^ *toolchain:/ { gsub(/["\047]/, "", $2); print $2; exit }
+  ' "$ROOT/.github/workflows/tests.yml" 2>/dev/null || true)"
+  if [[ -z "$ci_toolchain" ]]; then
+    fail "no pinned toolchain in the CI Rust job (.github/workflows/tests.yml, rust: toolchain:)"
+  fi
+  rustc_version="$(cd "$ROOT/packages/laravel-capabilities-rust" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
+  if [[ "$rustc_version" != "$ci_toolchain" ]]; then
+    fail "rustc ${rustc_version:-(not found)} does not match the CI Rust job's toolchain $ci_toolchain (run: rustup toolchain install $ci_toolchain --component rustfmt,clippy,llvm-tools-preview && rustup override set $ci_toolchain, in packages/laravel-capabilities-rust)"
   fi
   if ! (cd "$ROOT/packages/laravel-capabilities-rust" && cargo llvm-cov --version >/dev/null 2>&1); then
     fail "cargo llvm-cov not available (install cargo-llvm-cov and the llvm-tools-preview rustup component)"
@@ -673,7 +692,7 @@ MESSAGE="Release $NEW_TAG
 Quality gates:
   - php: composer format:test + analyse + test (Pint, PHPStan, Pest core + messaging + AI)
   - cli: gofmt -l + composer test:cli (go test ./...)
-  - rust: cargo fmt --check + clippy + test + llvm-cov --fail-under-lines 95 (plain and --features mysql,postgres,sqlite)
+  - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95
 Commit: $HEAD_SHA
 
 Triggers: monorepo tag v* → split-packages.yml → package remotes
