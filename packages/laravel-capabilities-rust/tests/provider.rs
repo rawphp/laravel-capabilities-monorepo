@@ -46,8 +46,8 @@ fn the_config_defaults_match_the_spec() {
 
 #[test]
 fn a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes() {
-    // The env treats a blank value as unset, so an app that wants no routes names a surface
-    // that serves none.
+    // The env treats a blank value as unset, so an app that wants no routes says `none`, or
+    // names only surfaces that serve none.
     for blank in ["", "null", "(empty)"] {
         let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", blank)]));
         assert_eq!(config.surfaces, ["http", "cli", "artisan"], "{blank:?}");

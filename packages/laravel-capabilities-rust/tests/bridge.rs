@@ -952,16 +952,26 @@ async fn a_multipart_body_is_the_input_as_in_php() {
 async fn a_broken_multipart_body_is_the_frameworks_400_not_malformed_json() {
     let app = app();
     let token = app.tokens.issue(user(1), "cli", None);
-    let (status, body) = app
-        .raw(
+    let bearer = format!("Bearer {token}");
+    let route = route_for(app.mount.routes(), "POST", "/api/capabilities/ref-echo");
+    let response = bridge::handler(app.mount.api(), route)
+        .serve(raw_request(
+            "POST",
             "/api/capabilities/ref-echo",
-            MULTIPART,
-            Some(&token),
-            "--XyZ\r\nno headers and no end",
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
-    assert_ne!(body["error"]["message"], "Malformed JSON body.", "{body}");
+            &[
+                ("content-type", MULTIPART),
+                ("authorization", bearer.as_str()),
+            ],
+            b"--XyZ\r\nno headers and no end".to_vec(),
+        ))
+        .await
+        .into_http();
+    assert_eq!(response.status().as_u16(), 400);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("Malformed JSON body."), "{text}");
     assert_eq!(app.probe.total_runs(), 0);
 }
 

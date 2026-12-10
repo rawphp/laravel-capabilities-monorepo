@@ -83,8 +83,9 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
     /// Boot the registry, bus and API for `config`, and list the routes they serve. An unknown
     /// surface or a bad capability is an error.
     pub fn mount(&self, config: &CapabilitiesConfig) -> Result<Mount<U>, BootError> {
-        let surfaces = Surfaces::from_names(&config.surfaces)?;
-        let registry = self.build(&config.registry_config())?;
+        let registry_config = config.registry_config();
+        let surfaces = Surfaces::from_names(&registry_config.surfaces)?;
+        let registry = self.build(&registry_config)?;
         let store = self
             .idempotency
             .clone()

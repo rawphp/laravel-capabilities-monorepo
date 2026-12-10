@@ -13,7 +13,7 @@ use laravel::axum::extract::Request as RawRequest;
 use laravel::axum::http::Request as HttpRequest;
 use laravel::http::{IntoResponse, Json, Method, Request, Response, StatusCode, header};
 use laravel::routing::Router;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::api::{Api, ApiRequest, ApiResponse};
 use crate::capability::Actor;
@@ -95,38 +95,64 @@ pub fn routes(prefix: &str, surfaces: Surfaces) -> Vec<BridgeRoute> {
 /// What a request's body is to the API, read the way the PHP bridge reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RequestBody {
-    /// No body, an empty one, a JSON scalar, or a body that does not look like JSON. The API
-    /// reads it as `{}`.
+    /// No body, an empty one, a JSON scalar, or a body with no form fields that does not look
+    /// like JSON. The API reads it as `{}`.
     None,
-    /// A JSON object or list.
+    /// A JSON object or list, or the form or multipart fields as an object.
     Json(Value),
     /// A body that looks like JSON (a JSON content type, or text that starts with `{` or `[`)
     /// but does not parse. Invoke answers it `validation_failed`.
     Malformed,
 }
 
-/// The body of a request whose input was loaded. A body never read is [`RequestBody::None`].
+/// The body of a request whose input was loaded, in PHP's order: a body that looks like JSON is
+/// decoded; any other body is its form or multipart fields, without files, as PHP's
+/// `$request->request->all()`. A body never read is [`RequestBody::None`].
 pub fn request_body(request: &Request) -> RequestBody {
-    let Some(bytes) = request.content().filter(|bytes| !bytes.is_empty()) else {
-        return RequestBody::None;
-    };
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(value @ (Value::Object(_) | Value::Array(_))) => RequestBody::Json(value),
-        Ok(_) => RequestBody::None,
-        Err(_) if looks_like_json(request, bytes) => RequestBody::Malformed,
-        Err(_) => RequestBody::None,
+    let bytes = request.content().filter(|bytes| !bytes.is_empty());
+    match bytes {
+        Some(bytes) if looks_like_json(request, bytes) => {
+            match serde_json::from_slice::<Value>(bytes) {
+                Ok(value @ (Value::Object(_) | Value::Array(_))) => RequestBody::Json(value),
+                Ok(_) => RequestBody::None,
+                Err(_) => RequestBody::Malformed,
+            }
+        }
+        _ => form_fields(request),
     }
+}
+
+/// The form or multipart fields of the request, without files; none when it has none.
+fn form_fields(request: &Request) -> RequestBody {
+    match request.parse::<Map<String, Value>>() {
+        Ok(fields) if !fields.is_empty() => RequestBody::Json(Value::Object(fields)),
+        _ => RequestBody::None,
+    }
+}
+
+/// The request's content type, lowercased; empty without one.
+fn content_type(request: &Request) -> String {
+    request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 /// PHP's `looksLikeJson`: a content type that names JSON, or text that opens an object or list.
 fn looks_like_json(request: &Request, bytes: &[u8]) -> bool {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    content_type.to_ascii_lowercase().contains("json")
+    content_type(request).contains("json")
         || matches!(bytes.trim_ascii_start().first(), Some(b'{' | b'['))
+}
+
+/// Whether the framework reads the body as JSON: an `application/json` or `+json` media type.
+/// Only such a body fails to load as JSON that does not parse; any other `400` is the
+/// framework's own answer.
+fn read_as_json(request: &Request) -> bool {
+    let content_type = content_type(request);
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    media_type == "application/json" || media_type.ends_with("+json")
 }
 
 /// The request's path with only its last `segments` segments, which drops the app's `api`
@@ -156,7 +182,7 @@ fn with_headers(mut api_request: ApiRequest, request: &Request) -> ApiRequest {
 
 /// The request as the API sees it: the path keeps its last `segments` segments and its query,
 /// and every UTF-8 header is copied. HEAD is GET, as the router serves it. A JSON object or list
-/// is the body; anything else is none, which the API reads as `{}`.
+/// or the form fields are the body; anything else is none, which the API reads as `{}`.
 pub fn to_api_request(request: &Request, segments: usize) -> ApiRequest {
     let mut path = api_path(request, segments);
     if let Some(query) = request.uri().query() {
@@ -219,15 +245,16 @@ impl<U> Clone for RouteHandler<U> {
 }
 
 impl<U: Actor> RouteHandler<U> {
-    /// Load the body under the app's limits and answer with the API. A body over a limit is the
-    /// framework's error. A body that looks like JSON but does not parse is `validation_failed`
-    /// on the invoke route, once the token is known good, as in PHP; other routes ignore it.
+    /// Load the body under the app's limits and answer with the API. A body over a limit, or one
+    /// the framework cannot read other than as JSON, is the framework's error. A body that looks
+    /// like JSON but does not parse is `validation_failed` on the invoke route, once the token is
+    /// known good, as in PHP; other routes ignore it.
     pub async fn serve(self, request: RawRequest) -> Response {
         let (parts, body) = request.into_parts();
         let mut loaded = Request::from_http(HttpRequest::from_parts(parts.clone(), body));
         let malformed = match loaded.load_input().await {
             Ok(()) => request_body(&loaded) == RequestBody::Malformed,
-            Err(error) if error.status() == StatusCode::BAD_REQUEST => {
+            Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
                 loaded = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
                 true
             }
