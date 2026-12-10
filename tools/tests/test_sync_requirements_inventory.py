@@ -114,6 +114,70 @@ func helper(t *testing.T) {}
         )
 
 
+class ExtractRustTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sync = load_sync()
+
+    def test_only_fns_under_a_test_attribute_are_tests(self):
+        text = """
+use super::*;
+
+fn surfaces() -> Vec<String> { vec![] }
+
+#[test]
+fn a_duplicate_name_fails_boot() {}
+
+#[tokio::test]
+async fn deny_is_forbidden_writes_no_row_and_never_runs() {}
+
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic]
+async fn a_panicking_case() {}
+
+async fn memory_app() {}
+"""
+        names = self.sync.extract_rust_test_names(text)
+        self.assertEqual(
+            names,
+            {
+                "a_duplicate_name_fails_boot",
+                "deny_is_forbidden_writes_no_row_and_never_runs",
+                "a_panicking_case",
+            },
+        )
+
+    def test_a_rust_label_matches_its_fn_name(self):
+        implemented = {"rust: a_duplicate_name_fails_boot"}
+        self.assertTrue(
+            self.sync.label_is_implemented(
+                "rust: a_duplicate_name_fails_boot [RS-005]", implemented
+            )
+        )
+        self.assertFalse(
+            self.sync.label_is_implemented(
+                "rust: a_missing_case [RS-005]", implemented
+            )
+        )
+
+    def test_header_counts_rust_cases(self):
+        inv = (
+            "# Inv\n\n**Cases: 2 total — 0 implemented, 2 remaining**\n\n"
+            "- happy: 0\n- fail: 0\n- edge: 0\n- go: 0\n- rust: 2\n\n"
+            "## Rust (`packages/laravel-capabilities-rust`)\n\n"
+            "### `tests/boot.rs` (2)\n\n"
+            "- [ ] rust: a_duplicate_name_fails_boot [RS-005]\n"
+            "- [ ] rust: a_missing_case [RS-005]\n"
+        )
+        out = self.sync.sync_inventory_content(
+            inv, {"rust: a_duplicate_name_fails_boot"}
+        )
+        self.assertIn("- [x] rust: a_duplicate_name_fails_boot [RS-005]", out)
+        self.assertIn("- [ ] rust: a_missing_case [RS-005]", out)
+        self.assertIn("2 total — 1 implemented, 1 remaining", out)
+        self.assertIn("- rust: 2", out)
+        self.assertEqual(out.count("- rust: "), 1)
+
+
 class SyncInventoryContentTests(unittest.TestCase):
     def setUp(self) -> None:
         self.sync = load_sync()
@@ -234,6 +298,26 @@ class CollectImplementedFromTreeTests(unittest.TestCase):
             self.assertIn("single quoted case", titles)
             self.assertIn("edge: for agent", titles)
             self.assertIn("TestCachehitsameversion", titles)
+
+    def test_collects_rust_test_fns_from_the_crate_tests(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tests = root / "packages/laravel-capabilities-rust/tests"
+            (tests / "ui").mkdir(parents=True)
+            (tests / "boot.rs").write_text(
+                "#[test]\nfn a_duplicate_name_fails_boot() {}\n"
+                "fn registry() {}\n",
+                encoding="utf-8",
+            )
+            (tests / "ui/no_authorize.rs").write_text(
+                "#[test]\nfn not_a_suite_test() {}\n", encoding="utf-8"
+            )
+            titles = self.sync.collect_implemented_titles(
+                root, use_pest_list=False
+            )
+            self.assertIn("rust: a_duplicate_name_fails_boot", titles)
+            self.assertNotIn("rust: registry", titles)
+            self.assertNotIn("rust: not_a_suite_test", titles)
 
 
 class SyncInventoryFileTests(unittest.TestCase):
