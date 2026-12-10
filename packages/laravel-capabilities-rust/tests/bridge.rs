@@ -6,7 +6,7 @@ mod common;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -14,8 +14,9 @@ use laravel::axum::extract::Request as RawRequest;
 use laravel::http::{Method, Request};
 use laravel_capabilities::bridge::{self, BridgeRoute, RequestBody};
 use laravel_capabilities::{
-    ApiRequest, ApiResponse, CapabilitiesConfig, CapabilitiesServiceProvider, ErrorCode,
-    InMemoryIdempotencyStore, InMemoryTokenResolver, Mount, Surfaces,
+    ApiRequest, ApiResponse, BoxFuture, CapabilitiesConfig, CapabilitiesServiceProvider, ErrorCode,
+    InMemoryIdempotencyStore, InMemoryTokenResolver, Mount, ResolvedToken, StoreError, Surfaces,
+    TokenResolver,
 };
 use serde_json::{Value, json};
 
@@ -389,12 +390,17 @@ fn route_for<'a>(routes: &'a [BridgeRoute], method: &str, uri: &str) -> &'a Brid
         .unwrap_or_else(|| panic!("no route for {method} {uri}"))
 }
 
-fn raw_request(method: &str, uri: &str, headers: &[(&str, &str)], body: Vec<u8>) -> RawRequest {
+fn raw_request(
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Body>,
+) -> RawRequest {
     let mut builder = http::Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    builder.body(Body::from(body)).unwrap()
+    builder.body(body.into()).unwrap()
 }
 
 /// Serve one request through the handler the router would run for it.
@@ -1150,21 +1156,14 @@ async fn serve_watched(
     uri: &str,
     headers: &[(&str, &str)],
 ) -> ((u16, Value), bool) {
-    let read = Arc::new(AtomicBool::new(false));
-    let mut builder = http::Request::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let request = builder.body(Body::new(WatchedBody(read.clone()))).unwrap();
+    let polled = Arc::new(AtomicBool::new(false));
+    let body = Body::new(WatchedBody(polled.clone()));
     let route = route_for(mount.routes(), method, uri);
-    let response = bridge::handler(mount.api(), route).serve(request).await;
-    let response = response.into_http();
-    let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    ((status, body), read.load(Ordering::SeqCst))
+    let response = bridge::handler(mount.api(), route)
+        .serve(raw_request(method, uri, headers, body))
+        .await;
+    let (status, body, _) = read(response).await;
+    ((status, body), polled.load(Ordering::SeqCst))
 }
 
 #[tokio::test]
@@ -1193,8 +1192,10 @@ async fn invoke_checks_the_token_before_it_reads_the_body() {
         ("content-type", "application/json"),
         ("authorization", bearer.as_str()),
     ];
-    let (_, read) = serve_watched(&app.mount, "POST", uri, &headers).await;
+    let ((status, body), read) = serve_watched(&app.mount, "POST", uri, &headers).await;
     assert!(read, "with a good token the body is read");
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["error"]["code"], "validation_failed");
     assert_eq!(app.probe.total_runs(), 0);
 }
 
@@ -1216,5 +1217,98 @@ async fn a_route_other_than_invoke_never_reads_the_body() {
     ] {
         let (_, read) = serve_watched(&app.mount, method, uri, &headers).await;
         assert!(!read, "{method} {uri}: the body was read");
+    }
+}
+
+/// A token store that is down: every lookup fails.
+struct DownTokens;
+
+impl TokenResolver<User> for DownTokens {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ResolvedToken<User>>, StoreError>> {
+        Box::pin(async { Err(StoreError::new("db down")) })
+    }
+}
+
+#[tokio::test]
+async fn invoke_with_a_failing_token_store_is_internal_and_never_reads_the_body() {
+    let probe = Arc::new(Probe::default());
+    let mount = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(probe.clone()))
+        .tokens(Arc::new(DownTokens))
+        .mount(&CapabilitiesConfig::default())
+        .expect("the provider mounts");
+    let uri = "/api/capabilities/ref-echo";
+    let headers = [
+        ("content-type", "application/json"),
+        ("authorization", "Bearer any"),
+    ];
+    let ((status, body), read) = serve_watched(&mount, "POST", uri, &headers).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["code"], "internal");
+    assert!(!read, "the body was read before the caller was known");
+
+    let (status, body) = serve(&mount, "POST", uri, &headers, b"{bad".to_vec()).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["code"], "internal");
+    assert_eq!(probe.total_runs(), 0);
+}
+
+/// The in-memory resolver, counting how often it is asked.
+struct CountingTokens {
+    inner: InMemoryTokenResolver<User>,
+    calls: AtomicUsize,
+}
+
+impl TokenResolver<User> for CountingTokens {
+    fn resolve<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ResolvedToken<User>>, StoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.resolve(token)
+    }
+}
+
+#[tokio::test]
+async fn invoke_resolves_a_good_token_twice_and_every_other_answer_once() {
+    let tokens = Arc::new(CountingTokens {
+        inner: InMemoryTokenResolver::new(),
+        calls: AtomicUsize::new(0),
+    });
+    let token = tokens.inner.issue(user(1), "cli", None);
+    let probe = Arc::new(Probe::default());
+    let mount = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(probe.clone()))
+        .tokens(tokens.clone())
+        .mount(&CapabilitiesConfig::default())
+        .expect("the provider mounts");
+    let good = format!("Bearer {token}");
+    let body = serde_json::to_vec(&json!({ "ref": "a-1" })).unwrap();
+    let cases: [(&str, &str, &str, usize); 4] = [
+        ("POST", "/api/capabilities/ref-echo", good.as_str(), 2),
+        (
+            "POST",
+            "/api/capabilities/ref-echo",
+            "Bearer not-a-token",
+            1,
+        ),
+        ("GET", "/api/capabilities/ref-echo", good.as_str(), 1),
+        ("GET", "/api/capabilities/health", good.as_str(), 1),
+    ];
+    for (method, uri, bearer, want) in cases {
+        tokens.calls.store(0, Ordering::SeqCst);
+        let headers = [
+            ("content-type", "application/json"),
+            ("authorization", bearer),
+        ];
+        serve(&mount, method, uri, &headers, body.clone()).await;
+        assert_eq!(
+            tokens.calls.load(Ordering::SeqCst),
+            want,
+            "{method} {uri} {bearer}"
+        );
     }
 }
