@@ -3,7 +3,11 @@
 
 mod common;
 
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 
 use axum::body::Body;
 use laravel::axum::extract::Request as RawRequest;
@@ -1121,4 +1125,96 @@ async fn a_route_that_reads_no_body_never_loads_it() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"]["code"], "not_found");
     assert_eq!(app.probe.total_runs(), 0);
+}
+
+/// A body that records whether anything read it, and is empty when read.
+struct WatchedBody(Arc<AtomicBool>);
+
+impl http_body::Body for WatchedBody {
+    type Data = axum::body::Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        self.0.store(true, Ordering::SeqCst);
+        Poll::Ready(None)
+    }
+}
+
+/// Serve `method uri` with `headers` and a watched body; the answer and whether it was read.
+async fn serve_watched(
+    mount: &Mount<User>,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> ((u16, Value), bool) {
+    let read = Arc::new(AtomicBool::new(false));
+    let mut builder = http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder.body(Body::new(WatchedBody(read.clone()))).unwrap();
+    let route = route_for(mount.routes(), method, uri);
+    let response = bridge::handler(mount.api(), route).serve(request).await;
+    let response = response.into_http();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    ((status, body), read.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn invoke_checks_the_token_before_it_reads_the_body() {
+    let app = app();
+    let uri = "/api/capabilities/ref-echo";
+    for content_type in [
+        MULTIPART,
+        "application/json",
+        "application/x-www-form-urlencoded",
+    ] {
+        for token in [None, Some("Bearer not-a-token")] {
+            let mut headers = vec![("content-type", content_type)];
+            if let Some(token) = token {
+                headers.push(("authorization", token));
+            }
+            let (answer, read) = serve_watched(&app.mount, "POST", uri, &headers).await;
+            assert_unauthenticated(answer);
+            assert!(!read, "{content_type} {token:?}: the body was read");
+        }
+    }
+
+    let token = app.tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let headers = [
+        ("content-type", "application/json"),
+        ("authorization", bearer.as_str()),
+    ];
+    let (_, read) = serve_watched(&app.mount, "POST", uri, &headers).await;
+    assert!(read, "with a good token the body is read");
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_route_other_than_invoke_never_reads_the_body() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let headers = [
+        ("content-type", "application/json"),
+        ("authorization", bearer.as_str()),
+    ];
+    for (method, uri) in [
+        ("GET", "/api/capabilities"),
+        ("GET", "/api/capabilities/health"),
+        ("GET", "/api/capabilities/ref-echo"),
+        ("POST", "/api/capabilities/auth/token"),
+        ("POST", "/api/capabilities/approvals/a-1/accept"),
+    ] {
+        let (_, read) = serve_watched(&app.mount, method, uri, &headers).await;
+        assert!(!read, "{method} {uri}: the body was read");
+    }
 }
