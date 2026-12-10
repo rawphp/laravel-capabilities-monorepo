@@ -28,7 +28,7 @@ One sentence: *Define what the product can do once; let every agent-era channel 
   **Read when:** conversation turns, LLM client seam, progress store
 - `@packages/capabilities-cli/` — Go product CLI (HTTP client only; D-016)  
   **Read when:** CLI auth/catalog/run (HTTP). Product MCP is server-side (`laravel/mcp` via core auto-register) — not the CLI.
-- `@packages/laravel-capabilities-rust/` — Rust crate `laravel-capabilities` for Laravel for Rust apps: registry, bus, in-memory stores, framework-free v1 `Api::handle`; replays `contract/wire/v1`  
+- `@packages/laravel-capabilities-rust/` — Rust crate `laravel-capabilities` for Laravel for Rust apps: registry, bus, in-memory and SQL (`Db`) token and idempotency stores, migrations, `capabilities:*` commands and the daily prune, framework-free v1 `Api::handle`; replays `contract/wire/v1`  
   **Read when:** Rust server work. Not split or published yet (`publish = false`).
 
 ## Monorepo packages
@@ -39,7 +39,7 @@ One sentence: *Define what the product can do once; let every agent-era channel 
 | `packages/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | Telegram first: webhooks, identity, threads, chat approval notifier |
 | `packages/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | Turn / proposal runtime, pluggable `LlmClient`, progress store; tools only via `CapabilityBus::invoke` |
 | `packages/capabilities-cli` | `rawphp/capabilities-cli` | `rawphp/capabilities-cli` | Downloadable Go HTTP client: auth + catalog + run only (no MCP stdio) |
-| `packages/laravel-capabilities-rust` | `laravel-capabilities` (crate, `publish = false`) | none yet (not in the split matrix) | Rust registry, bus pipeline, idempotency + token stores (in-memory), v1 API handler held to `contract/wire/v1` |
+| `packages/laravel-capabilities-rust` | `laravel-capabilities` (crate, `publish = false`) | none yet (not in the split matrix) | Rust registry, bus pipeline, idempotency + token stores (in-memory and SQL via `Db`), migrations, `capabilities:*` commands, daily prune, v1 API handler held to `contract/wire/v1` |
 
 Namespaces: `Rawphp\Capabilities\` (core), `Rawphp\CapabilitiesMessaging\` (messaging), `Rawphp\CapabilitiesAi\` (AI).
 
@@ -83,11 +83,12 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 ### Coverage floor (blocking)
 
 - **Minimum: 95%** unit-test coverage on package source (`packages/laravel-capabilities/src`, `packages/laravel-capabilities-messaging/src`, `packages/laravel-capabilities-ai/src`, Go packages for the CLI, and `packages/laravel-capabilities-rust/src`).
-- Measured with Pest/PCOV (or Xdebug) for PHP and `go test -coverprofile` for the CLI. CI (`.github/workflows/tests.yml`, main PHP job + Go job) runs the same commands: `composer coverage:core` · `composer coverage:messaging` · `composer coverage:ai` (each `pest --coverage --min=95` on that package; `composer coverage` runs all three) and `composer coverage:cli` (`packages/capabilities-cli/scripts/coverage.sh`). For Go the 95% bar is on the **module total** from `go tool cover -func`, not per package. For Rust, the CI Rust job runs `cargo llvm-cov --fail-under-lines 95` in `packages/laravel-capabilities-rust` (tool: `cargo-llvm-cov`, needs the `llvm-tools-preview` component).
+- Measured with Pest/PCOV (or Xdebug) for PHP and `go test -coverprofile` for the CLI. CI (`.github/workflows/tests.yml`, main PHP job + Go job) runs the same commands: `composer coverage:core` · `composer coverage:messaging` · `composer coverage:ai` (each `pest --coverage --min=95` on that package; `composer coverage` runs all three) and `composer coverage:cli` (`packages/capabilities-cli/scripts/coverage.sh`). For Go the 95% bar is on the **module total** from `go tool cover -func`, not per package. For Rust, the CI Rust job runs `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95` in `packages/laravel-capabilities-rust` (tool: `cargo-llvm-cov`, needs the `llvm-tools-preview` component).
 - Coverage is **necessary but not sufficient**: 95% of weak asserts does not pass review. Tests must exercise real behaviour (happy path + intentional edges).
 - Do **not** game coverage with empty asserts, `@codeCoverageIgnore` on production logic, or shipping dead code to “raise %.”
 - New code that drops the package below 95% must not be committed. Raise tests (or delete dead paths) before marking done.
 - Exclude only true generated/boilerplate if CI allowlists them explicitly — default is **no exclusions** for domain/registry/adapter logic.
+- The Rust crate may exclude exactly one file, the adapter that implements its `Db` trait on Laravel for Rust's database layer, listed by path in the CI allowlist; all SQL building and row mapping stays in tested code.
 
 ### What to write instead of feature tests
 
@@ -148,7 +149,7 @@ Do **not** put package behaviour tests under monorepo-root `tests/`. Each Compos
 - **Gap report (matrix-aware):** `python3 tools/report_inventory_gaps.py` prints remaining inventory gaps after the same matching (totals + by package; does not rewrite the inventory).
 - **Source of truth:** when implemented, the tests define what the product is and is not. Spec text that has no scenario is incomplete; behaviour without a unit scenario is not specified for this monorepo.
 - Implement todos with mocks/fakes; do not convert them into feature/DB tests.
-- Run: `composer test:core` · `composer test:messaging` · `composer test:ai` · `composer test:cli` (or `composer test` for the PHP packages). Rust, in `packages/laravel-capabilities-rust`: `cargo fmt --check` · `cargo clippy --all-targets -- -D warnings` · `cargo test` · `cargo llvm-cov --fail-under-lines 95`.
+- Run: `composer test:core` · `composer test:messaging` · `composer test:ai` · `composer test:cli` (or `composer test` for the PHP packages). Rust, in `packages/laravel-capabilities-rust`: `cargo fmt --check` · `cargo clippy --all-targets -- -D warnings` · `cargo test` (each also with `--features mysql,postgres,sqlite`) · `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95`.
 
 ### Quality bar
 

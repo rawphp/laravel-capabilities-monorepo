@@ -191,6 +191,33 @@ class ReportInventoryGapsTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("Remaining gaps: none", buf.getvalue())
 
+    def test_rust_cases_are_matched_and_counted_under_the_crate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._seed_tree(root)
+            inv = root / "docs/requirements-inventory.md"
+            inv.write_text(
+                "# Inventory\n\n## Rust (`packages/laravel-capabilities-rust`)\n\n"
+                "RS-014 is a manual check, recorded on the pull request.\n\n"
+                "### `tests/boot.rs` (2)\n\n"
+                "- [ ] rust: a_duplicate_name_fails_boot [RS-005]\n"
+                "- [ ] rust: a_missing_case [RS-005]\n",
+                encoding="utf-8",
+            )
+            rs = root / "packages/laravel-capabilities-rust/tests/boot.rs"
+            rs.parent.mkdir(parents=True)
+            rs.write_text(
+                "#[test]\nfn a_duplicate_name_fails_boot() {}\n", encoding="utf-8"
+            )
+            result = self.report.report_gaps(root, use_pest_list=False)
+            crate = result["by_package"]["packages/laravel-capabilities-rust"]
+            self.assertEqual(crate["total"], 2)
+            self.assertEqual(crate["matched"], 1)
+            self.assertEqual(
+                [g["label"] for g in result["gaps"]],
+                ["rust: a_missing_case [RS-005]"],
+            )
+
     def test_gaps_grouped_with_file_context(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -14,10 +14,10 @@ Product capability bus for Laravel: define once, expose via agent, MCP, HTTP, pr
 
 | Layer | What it is | What consumers install |
 |---|---|---|
-| **This monorepo** (`laravel-capabilities-monorepo`) | **Development umbrella only** — four packages, shared design docs, inventory tools, split/release automation | **Nothing.** Not a Composer package for apps. Not on Packagist. |
+| **This monorepo** (`laravel-capabilities-monorepo`) | **Development umbrella only** — five packages, shared design docs, inventory tools, split/release automation | **Nothing.** Not a Composer package for apps. Not on Packagist. |
 | **Split package repos** | The **products** — each `packages/*` tree mirrored to its own public repo | Path/VCS (today) or Packagist (residual) against **package** remotes |
 
-**Rule:** if work does not fit one of the four package jobs below, it is out of scope for this family (or needs an explicit new package + split remote — not a silent dump into core).
+**Rule:** if work does not fit one of the five package jobs below, it is out of scope for this family (or needs an explicit new package + split remote — not a silent dump into core).
 
 Internal design notes and roadmaps may sketch later ideas ([docs/spec.md](docs/spec.md)). **Sketches are not the product boundary.** Until a surface is listed under a package **Is** section and shipped in that package tree, it is out of scope.
 
@@ -62,6 +62,15 @@ Hard invariants shared across packages:
 |---|---|
 | **Is** | Downloadable Go HTTP client for humans and local agents: auth profiles, catalog, run, schema validate-before-send, auto idempotency against the same remote HTTP capability API |
 | **Is not** | A second backend or domain runtime; Artisan; in-server ops CLI; Packagist PHP package; product MCP / MCP stdio server (use server `laravel/mcp` via core auto-register) |
+
+#### 5. `laravel-capabilities` (Rust crate, `packages/laravel-capabilities-rust`)
+
+Not split to its own repo yet: Laravel for Rust apps install it from this monorepo with a Cargo git dependency ([crate README](packages/laravel-capabilities-rust/README.md)).
+
+| | |
+|---|---|
+| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; token table and token command; in-process invoke |
+| **Is not** | A port of the PHP core; an LLM client or MCP server; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
 
 ### Family is not (umbrella non-goals)
 

@@ -3720,7 +3720,148 @@ def build_catalog() -> list[FileSpec]:
     wire_go.add("go", "TestWireContractCasesDecodeWithCLIEnvelopeTypes", "RS-001")
     wire_go.add("go", "TestWireContractErrorCodesMatchCLIExitAndStatusTables", "RS-001")
     wire_go.add("go", "TestWireContractSchemaVectorsAgainstPHPSnapshot", "RS-012")
+    wire_go.add("go", "TestWireContractSchemaVectorsAgainstRustSnapshot", "RS-012")
     files.append(wire_go)
+
+    # The Rust crate (packages/laravel-capabilities-rust), phase 2 of the same design. These
+    # rows name its cargo tests: each title is a test fn in that file, and sync marks it done
+    # when the fn exists under #[test] or #[tokio::test]. The generator never writes or removes
+    # a Rust file. RS-002 is the PHP replay above; RS-014 is a manual check with no test row
+    # (see RUST_MANUAL_NOTE).
+    rust_rows: dict[str, list[tuple[str, str]]] = {
+        "tests/error_codes.rs": [
+            ("error_code_map_equals_the_wire_file", "RS-001"),
+            ("error_codes_serialize_as_their_wire_names", "RS-001"),
+            ("a_failure_takes_its_defaults_from_the_map", "RS-001"),
+        ],
+        "tests/wire_contract.rs": [
+            ("every_wire_case_replays_through_api_handle", "RS-003"),
+        ],
+        "tests/compile_fail.rs": [
+            ("a_capability_without_authorize_does_not_compile", "RS-004"),
+        ],
+        "tests/boot.rs": [
+            ("a_duplicate_name_fails_boot", "RS-005"),
+            ("a_malformed_name_fails_boot", "RS-005"),
+            ("a_reserved_name_fails_boot", "RS-005"),
+            ("an_unknown_surface_in_config_fails_boot", "RS-005"),
+            ("a_name_may_start_with_a_digit", "RS-005"),
+            ("only_cli_and_http_come_from_a_token_row", "RS-009"),
+            ("callers_name_their_surface", "RS-009"),
+            ("the_provider_holds_the_one_registration_path", "RS-015"),
+        ],
+        "tests/provider.rs": [
+            ("an_unknown_surface_fails_mount", "RS-005"),
+            ("a_bad_capability_fails_mount", "RS-005"),
+            ("none_is_an_unknown_surface_like_any_other_name", "RS-005"),
+            ("without_http_or_cli_the_mount_has_no_routes", "RS-015"),
+            ("a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes", "RS-015"),
+            ("the_registry_still_builds_with_the_one_registration_path", "RS-015"),
+        ],
+        "tests/api.rs": [
+            ("an_unauthenticated_envelope_names_no_capability_or_caller", "RS-006"),
+            ("every_bad_credential_is_unauthenticated", "RS-006"),
+            ("a_token_expires_on_the_clock", "RS-006"),
+            ("a_failing_token_store_is_internal_not_unauthenticated", "RS-006"),
+            ("a_missing_body_is_an_empty_object_and_an_array_body_fails_at_root", "RS-007"),
+            ("invoke_of_an_unreachable_capability_is_forbidden", "RS-008"),
+            ("a_claimed_caller_header_is_ignored", "RS-009"),
+        ],
+        "tests/bridge.rs": [
+            ("a_missing_unknown_expired_or_unknown_caller_token_is_the_unauthenticated_envelope", "RS-006"),
+            ("every_route_answers_unauthenticated_without_a_token_exactly_when_it_requires_one", "RS-006"),
+            ("a_malformed_json_body_without_a_token_is_unauthenticated", "RS-006"),
+            ("a_body_the_framework_refuses_is_unauthenticated_without_a_token", "RS-006"),
+            ("a_malformed_json_body_is_validation_failed_and_never_runs", "RS-007"),
+            ("the_malformed_answer_has_the_shape_of_the_apis_own_validation_failed", "RS-007"),
+            ("a_capability_is_invoked_through_the_bridge_and_runs_once", "RS-015"),
+            ("without_http_or_cli_there_are_no_routes", "RS-015"),
+        ],
+        "tests/auth.rs": [
+            ("a_row_with_another_caller_never_resolves", "RS-006"),
+            ("a_token_stops_resolving_at_its_expiry", "RS-006"),
+            ("a_revoked_token_never_resolves", "RS-006"),
+            ("a_token_resolves_to_its_user_and_caller", "RS-009"),
+            ("a_token_is_64_hex_characters_and_unique", "RS-013"),
+            ("only_the_hash_is_stored", "RS-013"),
+        ],
+        "tests/schemas.rs": [
+            ("violation_paths_use_the_php_format", "RS-007"),
+            ("a_missing_property_is_reported_at_its_own_path", "RS-007"),
+            ("an_extra_property_is_reported_at_its_own_path", "RS-007"),
+            ("a_root_level_type_error_is_reported_at_root", "RS-007"),
+            ("emitted_catalog_equals_the_rust_snapshot", "RS-012"),
+            ("every_schema_vector_gets_its_verdict", "RS-012"),
+        ],
+        "tests/bus.rs": [
+            ("invalid_input_never_runs", "RS-007"),
+            ("input_that_fails_to_deserialize_is_validation_failed_at_root", "RS-007"),
+            ("a_malformed_key_is_validation_failed_before_schema_validation", "RS-007"),
+            ("deny_is_forbidden_writes_no_row_and_never_runs", "RS-008"),
+            ("a_surface_the_capability_does_not_allow_is_forbidden_and_never_runs", "RS-008"),
+            ("a_surface_disabled_globally_is_forbidden_for_every_capability", "RS-008"),
+            ("revoked_access_never_replays", "RS-008"),
+            ("the_invocation_carries_the_user_caller_and_capability", "RS-009"),
+            ("the_same_key_and_body_replays_without_running_again", "RS-010"),
+            ("the_hash_ignores_key_order_and_explicit_defaults", "RS-010"),
+            ("the_same_key_with_another_body_is_a_conflict_that_is_not_retryable", "RS-010"),
+            ("a_processing_row_is_a_retryable_conflict_that_names_the_key_even_past_its_ttl", "RS-010"),
+            ("an_expired_completed_row_is_replaced_and_runs_again", "RS-010"),
+            ("a_key_is_scoped_to_the_user_and_the_capability", "RS-010"),
+            ("a_failing_claim_is_internal_and_never_runs", "RS-010"),
+            ("output_that_fails_its_schema_is_output_invalid_and_stored", "RS-011"),
+            ("output_invalid_is_audited", "RS-011"),
+            ("output_validation_can_be_turned_off", "RS-011"),
+            ("a_typed_input_is_validated_against_the_schema_like_http", "RS-015"),
+        ],
+        "tests/store.rs": [
+            ("a_key_is_claimed_once", "RS-010"),
+            ("only_an_expired_completed_row_is_replaced", "RS-010"),
+            ("prune_removes_only_expired_completed_rows", "RS-010"),
+            ("every_identity_component_scopes_the_key", "RS-010"),
+        ],
+        "tests/sql.rs": [
+            ("an_unknown_token_resolves_to_none", "RS-006"),
+            ("a_token_expires_at_its_expiry", "RS-006"),
+            ("a_row_with_an_unknown_caller_resolves_to_none", "RS-006"),
+            ("a_token_whose_user_is_missing_resolves_to_none", "RS-006"),
+            ("a_token_resolves_by_its_hash_to_its_user_and_caller", "RS-009"),
+            ("postgres_claims_in_one_upsert_with_numbered_placeholders", "RS-010"),
+            ("sqlite_claims_in_one_upsert", "RS-010"),
+            ("mysql_8_and_mariadb_claim_a_new_key_with_one_insert_ignore", "RS-010"),
+            ("mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_update", "RS-010"),
+            ("postgres_and_sqlite_take_over_only_an_expired_completed_row_in_the_same_upsert", "RS-010"),
+            ("prune_deletes_only_expired_completed_rows", "RS-010"),
+            ("prune_deletes_in_batches_of_a_thousand_until_one_comes_back_short", "RS-010"),
+            ("an_identity_ending_in_a_space_is_a_store_error_before_any_statement", "RS-010"),
+            ("the_bus_claims_runs_and_completes_once_through_sql", "RS-010"),
+            ("the_bus_replays_a_completed_row_with_the_same_hash_without_running", "RS-010"),
+            ("the_bus_answers_conflict_for_a_completed_row_with_another_hash", "RS-010"),
+            ("a_processing_row_past_its_ttl_is_never_replaced_and_run_is_never_reached", "RS-010"),
+            ("issue_stores_only_the_hash_and_returns_the_token_once", "RS-013"),
+            ("the_default_token_is_32_os_random_bytes_as_lowercase_hex", "RS-013"),
+            ("issue_rejects_any_caller_but_cli_and_http_before_any_statement", "RS-013"),
+        ],
+        "tests/app.rs": [
+            ("an_app_with_an_unknown_surface_fails_to_boot", "RS-005"),
+            ("an_app_answers_a_malformed_invoke_body_validation_failed", "RS-007"),
+            ("capabilities_run_exits_with_the_failure_cli_code", "RS-008"),
+            ("capabilities_run_invokes_through_the_bus_as_artisan_and_prints_the_data", "RS-009"),
+            ("a_handler_resolves_the_bus_from_the_container_and_invokes_with_its_own_caller", "RS-009"),
+            ("capabilities_prune_deletes_expired_completed_rows_and_says_how_many", "RS-010"),
+            ("capabilities_token_prints_a_new_token_once_and_stores_only_its_hash", "RS-013"),
+            ("capabilities_token_two_issues_print_two_different_tokens", "RS-013"),
+            ("capabilities_token_rejects_a_caller_other_than_cli_or_http", "RS-013"),
+            ("an_app_serves_invoke_through_its_router_and_runs_the_capability_once", "RS-015"),
+            ("capabilities_run_goes_through_the_apps_bus_so_its_config_applies", "RS-015"),
+            ("an_app_with_neither_http_nor_cli_registers_no_route", "RS-015"),
+        ],
+    }
+    for relpath, rows in rust_rows.items():
+        spec = F("rust", relpath, language="rust")
+        for name, req in rows:
+            spec.add("rust", name, req)
+        files.append(spec)
 
     return files
 
@@ -3768,6 +3909,13 @@ def go_file_content(spec: FileSpec) -> str:
     return "\n".join(lines)
 
 
+RUST_MANUAL_NOTE = (
+    "RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login --token`, "
+    "`catalog`, `describe` and `run` are run against a sample Rust app on MySQL 8 and the run is "
+    "recorded on the pull request. Until that record exists, RS-014 is owed."
+)
+
+
 def inventory_content(files: list[FileSpec]) -> str:
     total = sum(len(f.cases) for f in files)
     by_kind = defaultdict(int)
@@ -3785,8 +3933,10 @@ def inventory_content(files: list[FileSpec]) -> str:
         "",
         "Policy: **unit tests only**, no DB, mocks/fakes, **≥95% coverage** when implemented (`AGENTS.md`).",
         "",
-        "Scope: core, messaging, and CLI. The AI package (`packages/laravel-capabilities-ai`) has no",
-        "inventory rows; its own unit suite and README define its behaviour.",
+        "Scope: core, messaging, CLI, and the Rust crate. The AI package",
+        "(`packages/laravel-capabilities-ai`) has no inventory rows; its own unit suite and README",
+        "define its behaviour. Rust rows (`rust: <fn>`) name existing cargo tests; the generator",
+        "never writes a Rust file.",
         "",
         # Status counts are filled by tools/sync_requirements_inventory.py against the suite.
         # Generator always emits unchecked boxes; run sync after regenerate.
@@ -3796,6 +3946,7 @@ def inventory_content(files: list[FileSpec]) -> str:
         f"- fail: {by_kind.get('fail', 0)}",
         f"- edge: {by_kind.get('edge', 0)}",
         f"- go: {by_kind.get('go', 0)}",
+        f"- rust: {by_kind.get('rust', 0)}",
         "",
         "Regenerate scaffold (safe — does not wipe implemented tests):",
         "",
@@ -3806,7 +3957,8 @@ def inventory_content(files: list[FileSpec]) -> str:
         "",
         "Only missing files and pure AUTO-GENERATED stubs are rewritten; implemented suites",
         "(no AUTO-GENERATED marker) are skipped with a written/skipped count on stdout/stderr.",
-        "Then sync marks inventory cases done when matching Pest `it()` / Go `Test*` exist.",
+        "Then sync marks inventory cases done when matching Pest `it()` / Go `Test*` / Rust",
+        "`#[test]` fns exist.",
         "Extend the catalog in the generator and re-run; do not hand-edit pure stubs.",
         "",
     ]
@@ -3815,10 +3967,14 @@ def inventory_content(files: list[FileSpec]) -> str:
         ("core", "Core (`packages/laravel-capabilities`)"),
         ("messaging", "Messaging (`packages/laravel-capabilities-messaging`)"),
         ("cli", "CLI (`packages/capabilities-cli`)"),
+        ("rust", "Rust (`packages/laravel-capabilities-rust`)"),
     ]
     for pkg, heading in groups:
         lines.append(f"## {heading}")
         lines.append("")
+        if pkg == "rust":
+            lines.append(RUST_MANUAL_NOTE)
+            lines.append("")
         for f in files:
             if f.package != pkg:
                 continue
@@ -3919,6 +4075,7 @@ def write_files(files: list[FileSpec], root: Path | None = None) -> dict:
     - Missing files and pure AUTO-GENERATED stubs may be rewritten.
     - Orphan AUTO-GENERATED stubs not in the catalog may be removed; implemented files stay.
     - Inventory markdown is always regenerated (does not touch live suites).
+    - Rust specs only add inventory lines: no Rust file is ever written or removed.
     """
     root = root if root is not None else ROOT
     stats = {
@@ -3933,6 +4090,8 @@ def write_files(files: list[FileSpec], root: Path | None = None) -> dict:
     core_tests, msg_tests, cli_root = _package_paths(root)
     catalog_paths: set[Path] = set()
     for f in files:
+        if f.language == "rust":
+            continue
         catalog_paths.add(_target_path(f, root).resolve())
 
     # Remove only orphan pure stubs we own — never implemented tests.
@@ -3964,6 +4123,9 @@ def write_files(files: list[FileSpec], root: Path | None = None) -> dict:
 
     for f in files:
         stats["cases"] += len(f.cases)
+        if f.language == "rust":
+            # Rust rows name hand-written cargo tests; there is no stub to write.
+            continue
         path = _target_path(f, root)
         if not should_write_stub(path):
             stats["skipped"] += 1

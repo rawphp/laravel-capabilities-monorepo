@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 CHECKBOX_RE = re.compile(r"^(\s*)- \[([ xX])\] (.+)$")
 GO_LABEL_RE = re.compile(r"^(Test\w+)(?:\s+\[.+\])?$")
+RUST_LABEL_RE = re.compile(r"^rust: (\w+)(?:\s+\[.+\])?$")
 IT_DOUBLE_RE = re.compile(r'\bit\(\s*"((?:\\.|[^"\\])*)"\s*,')
 IT_SINGLE_RE = re.compile(r"\bit\(\s*'((?:\\.|[^'\\])*)'\s*,")
 IT_VAR_RE = re.compile(r"\bit\(\s*\$title\s*,")
@@ -44,6 +45,13 @@ FOREACH_RE = re.compile(r"foreach\s*\((.+?)\s+as\s+(?:\$\w+\s*=>\s*)?\$(\w+)\s*\
 ARRAY_ASSIGN_RE = re.compile(r"\$(\w+)\s*=\s*(\[[\s\S]*?\]);")
 CONST_ASSIGN_RE = re.compile(r"\$(\w+)\s*=\s*(\w+::\w+)\s*;")
 GO_FUNC_RE = re.compile(r"^func (Test\w+)\b", re.M)
+# A Rust test is a fn under #[test] or #[tokio::test(...)], with any other attributes
+# between them; a fn with no test attribute is a helper.
+RUST_TEST_RE = re.compile(
+    r"#\[(?:tokio::)?test(?:\([^)]*\))?\]\s*(?:#\[[^\]]*\]\s*)*"
+    r"(?:pub\s+)?(?:async\s+)?fn\s+(\w+)"
+)
+RUST_TESTS_DIR = "packages/laravel-capabilities-rust/tests"
 PHP_CONST_RE = re.compile(
     r"(?:public\s+)?const\s+([A-Z_][A-Z0-9_]*)\s*=\s*\[(.*?)\];", re.S
 )
@@ -276,6 +284,11 @@ def extract_go_test_names(text: str) -> set[str]:
     return set(GO_FUNC_RE.findall(text))
 
 
+def extract_rust_test_names(text: str) -> set[str]:
+    """Names of the fns under a `#[test]` or `#[tokio::test]` attribute."""
+    return set(RUST_TEST_RE.findall(text))
+
+
 def _pest_binary(package_dir: Path, root: Path) -> Path | None:
     candidates = [
         package_dir / "vendor/bin/pest",
@@ -323,7 +336,7 @@ def _list_pest_evaluable_methods(package_dir: Path, root: Path) -> set[str]:
 def collect_implemented_titles(
     root: Path, *, use_pest_list: bool = True
 ) -> set[str]:
-    """Collect implemented Pest titles + Go Test* names from the monorepo tree."""
+    """Collect implemented Pest titles, Go Test* names and `rust: <fn>` Rust tests."""
     titles: set[str] = set()
     consts = _scan_php_consts(root)
 
@@ -349,6 +362,17 @@ def collect_implemented_titles(
             except OSError:
                 continue
             titles |= extract_go_test_names(text)
+
+    # Only the crate's cargo test targets: tests/ui holds trybuild fixtures and
+    # tests/fixtures holds wire data, neither of which is a suite.
+    rust_tests = root / RUST_TESTS_DIR
+    if rust_tests.is_dir():
+        for path in sorted(rust_tests.glob("*.rs")):
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            titles |= {f"rust: {name}" for name in extract_rust_test_names(text)}
 
     if use_pest_list:
         pest_methods: set[str] = set()
@@ -381,6 +405,10 @@ def label_is_implemented(label: str, implemented: set[str]) -> bool:
     if gm:
         return gm.group(1) in implemented
 
+    rm = RUST_LABEL_RE.match(label)
+    if rm:
+        return f"rust: {rm.group(1)}" in implemented
+
     if label in implemented:
         return True
 
@@ -404,6 +432,7 @@ def _format_header_block(
         f"- fail: {kind_counts.get('fail', 0)}",
         f"- edge: {kind_counts.get('edge', 0)}",
         f"- go: {kind_counts.get('go', 0)}",
+        f"- rust: {kind_counts.get('rust', 0)}",
         "",
     ]
 
@@ -411,6 +440,8 @@ def _format_header_block(
 def _classify_label(label: str) -> str:
     if GO_LABEL_RE.match(label):
         return "go"
+    if RUST_LABEL_RE.match(label):
+        return "rust"
     if label.startswith("fail:"):
         return "fail"
     if label.startswith("edge:"):
@@ -424,13 +455,20 @@ def sync_inventory_content(inventory: str, implemented: set[str]) -> str:
     """
     Rewrite checkbox lines and header from suite `implemented` titles.
 
-    `implemented` should contain Pest it() titles and bare Go Test* names.
+    `implemented` should contain Pest it() titles, bare Go Test* names and
+    `rust: <fn>` Rust test names.
     Pest execute-scan methods (if any) are read from collect_implemented_titles
     cache via label_is_implemented.
     """
     lines = inventory.splitlines()
     out: list[str] = []
-    kind_counts: dict[str, int] = {"happy": 0, "fail": 0, "edge": 0, "go": 0}
+    kind_counts: dict[str, int] = {
+        "happy": 0,
+        "fail": 0,
+        "edge": 0,
+        "go": 0,
+        "rust": 0,
+    }
     case_lines: list[tuple[str, str, str, bool]] = []  # indent, mark, label, done
 
     # First pass: decide checkbox states
@@ -470,7 +508,7 @@ def sync_inventory_content(inventory: str, implemented: set[str]) -> str:
                 if nxt.strip() == "":
                     i += 1
                     continue
-                if re.match(r"^- (happy|fail|edge|go):", nxt):
+                if re.match(r"^- (happy|fail|edge|go|rust):", nxt):
                     i += 1
                     continue
                 break
@@ -481,7 +519,7 @@ def sync_inventory_content(inventory: str, implemented: set[str]) -> str:
                 out.append("")
             continue
         # Orphan kind-count bullets left from a prior partial rewrite
-        if re.match(r"^- (happy|fail|edge|go):\s*\d+\s*$", line) and header_replaced:
+        if re.match(r"^- (happy|fail|edge|go|rust):\s*\d+\s*$", line) and header_replaced:
             i += 1
             continue
 

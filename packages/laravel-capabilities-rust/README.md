@@ -1,0 +1,188 @@
+# laravel-capabilities (Rust)
+
+Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
+
+The crate is pre-stable (0.x), and it is not published to crates.io. Apps install it from the monorepo with a Cargo git dependency.
+
+| | |
+|---|---|
+| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; token table and token command; in-process invoke |
+| **Is not** | A port of the PHP core; an LLM client or MCP server; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
+
+## Supported databases
+
+Tokens and idempotency claims live in the app's SQL database. These dialects are supported:
+
+| Dialect | Cargo feature |
+|---|---|
+| MySQL 8 | `mysql` |
+| MariaDB | `mysql` |
+| PostgreSQL | `postgres` |
+| SQLite | `sqlite` |
+
+The one real-engine check is RS-014, a manual run on MySQL 8 that is recorded on a pull request. On MariaDB, PostgreSQL and SQLite, tests check each statement and its parameters against a fake `Db` only: no run on a real engine is recorded for them.
+
+MySQL has no conditional upsert, so on MySQL and MariaDB the idempotency claim is two statements, each atomic on its own. An `INSERT IGNORE` claims a new key. When the key already has a row, an `UPDATE` takes it over only if that row is completed and expired. PostgreSQL and SQLite claim with a single `INSERT … ON CONFLICT DO UPDATE … WHERE`.
+
+The idempotency identity (actor type, actor id, capability and key) compares byte for byte on every dialect, so keys that differ only in case are different keys. A value that ends in a space is refused, because MySQL's binary collation ignores trailing spaces when it compares. On MySQL and MariaDB the `capability_idempotency` table is created as `utf8mb4` with the binary `utf8mb4_bin` collation for this, and its stored outcome is a `LONGTEXT`.
+
+## Install
+
+### 1. Add the crate
+
+```sh
+cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --features mysql
+```
+
+Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. For a reproducible build, pin the dependency to a tag or revision (`--tag` or `--rev`).
+
+### 2. Register the provider
+
+Register your capabilities on the provider in `src/app.rs`. `.sql(..)` keeps tokens and idempotency rows in the database:
+
+```rust
+use std::sync::Arc;
+
+use laravel_capabilities::{CapabilitiesServiceProvider, LaravelDb};
+
+Application::configure()
+    .with_providers(|providers| {
+        providers.add(
+            CapabilitiesServiceProvider::<User>::new()
+                .add(crate::capabilities::CreateInvoice)
+                .add(crate::capabilities::VoidInvoice)
+                .sql(Arc::new(LaravelDb::new()), Arc::new(crate::capabilities::Users)),
+        );
+    })
+```
+
+- `LaravelDb::new()` uses the app's default connection. `LaravelDb::connection("name")` uses a named one.
+- The second argument loads your user by the id a token row stores. The token resolver uses it, and so does `capabilities:run --user`:
+
+  ```rust
+  use std::sync::Arc;
+
+  use laravel_capabilities::sql::UserLoader;
+  use laravel_capabilities::{BoxFuture, StoreError};
+
+  pub struct Users;
+
+  impl UserLoader<User> for Users {
+      fn find<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Arc<User>>, StoreError>> {
+          Box::pin(async move {
+              // Load the user with your own model code; Ok(None) means no such user.
+              let user = crate::actions::users::find(id)
+                  .await
+                  .map_err(|error| StoreError::new(error.to_string()))?;
+              Ok(user.map(Arc::new))
+          })
+      }
+  }
+  ```
+
+- `User` implements `laravel_capabilities::Actor`, which needs `fn actor_id(&self) -> String`. The idempotency key's scope is that id. With `.sql(..)` it must fit 128 characters, and so must each capability name; a keyed call that does not fit fails with `internal`.
+- `.sql(..)` replaces any `.tokens(..)` or `.idempotency(..)` passed before it. One passed after it wins. A `.tokens(..)` after `.sql(..)` also makes `capabilities:token` refuse to run, because the API no longer reads the table it writes.
+- If you leave out `.sql(..)`, idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it. Without `.sql(..)`, `capabilities:token` and `capabilities:run` also refuse to run, because they need its token table and user loader.
+
+The provider:
+
+- adds the nine capability routes to the `api` group;
+- puts `CapabilityBus<User>` in the container;
+- registers the `capabilities:*` commands;
+- schedules `capabilities:prune` daily;
+- with a database feature, registers the migrations below.
+
+Boot fails on a duplicate, malformed or reserved capability name (`health`, `auth`, `approvals`). It also fails on an unknown surface in config.
+
+### 3. Run the migrations
+
+The provider adds two migrations to the app's migrator:
+
+- `capability_tokens`: `id`, `user_id`, `name`, `caller`, `token_hash` (SHA-256 hex, unique), `expires_at`, `created_at`.
+- `capability_idempotency`: one row per (actor type, actor id, capability, key), holding the request hash, the status (`processing` or `completed`), the stored outcome and `expires_at`.
+
+```sh
+laravel migrate
+```
+
+### 4. Issue a token
+
+```sh
+laravel capabilities:token 1 --name=laptop --caller=cli --expires=90d
+```
+
+- The token is 32 bytes from the OS CSPRNG. It is printed once; only its SHA-256 hash is stored.
+- `--caller` is `cli` (the default) or `http`. Any other value is an error.
+- `--expires` takes days or hours (`90d`, `12h`). Without it the token never expires.
+- `laravel capabilities:token --revoke <id>` deletes the token's row.
+
+Log the Go CLI in with the token. The CLI adds `/capabilities` to the base URL itself, so the base URL is your app's URL plus the `api` group's prefix (`/api` by default), and the CLI needs `CAPABILITIES_PREFIX` left at `capabilities`. The CLI checks the token against `GET /capabilities`:
+
+```sh
+capabilities auth login --base-url https://app.example.com/api --token <token>
+capabilities catalog
+capabilities run create-invoice --input '{"customer_id":1,"amount_cents":500}'
+```
+
+### 5. Add the agent skill
+
+The crate ships an agent skill at `skills/laravel-capabilities/SKILL.md`. It says where capabilities and actions go, how handlers invoke capabilities through the bus, and where authorization lives. Copy it into your app:
+
+```sh
+mkdir -p .agents/skills/laravel-capabilities
+cp "$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "laravel-capabilities") | .manifest_path' | xargs dirname)/skills/laravel-capabilities/SKILL.md" .agents/skills/laravel-capabilities/
+```
+
+Then add one line to the Skills list in your app's `AGENTS.md`:
+
+```md
+- `laravel-capabilities` (`.agents/skills/laravel-capabilities/SKILL.md`): read before adding, changing or invoking a capability.
+```
+
+## Configuration
+
+| Env | Default | Meaning |
+|---|---|---|
+| `CAPABILITIES_PREFIX` | `capabilities` | Route prefix inside the `api` group |
+| `CAPABILITIES_SURFACES` | `http,cli,artisan` | Globally enabled surfaces. A capability's `surfaces()` can only narrow them. With neither `http` nor `cli` set, no routes are registered |
+| `CAPABILITIES_VALIDATE_OUTPUT` | `true` | Validate output against its schema. A failure returns `output_invalid` |
+| `CAPABILITIES_IDEMPOTENCY_TTL_HOURS` | `24` | How long a completed idempotency row is kept |
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `laravel capabilities:token <user-id> --name=<n> [--caller=cli\|http] [--expires=90d]` | Issue a token, printed once. `--revoke <id>` deletes one |
+| `laravel capabilities:list` | Each capability with its effective surfaces and whether it mutates |
+| `laravel capabilities:run <name> --user=<id> --input='<json>'` | Invoke through the bus with caller `artisan`. The output data is printed as JSON. Exit status is the failure code's CLI exit: 2 invalid input; 3 unauthenticated or forbidden; 4 approval required; 5 domain error, not found, conflict, invalid output, not configured or not supported; 6 rate limited; 1 anything else |
+| `laravel capabilities:prune` | Delete expired completed idempotency rows. Scheduled daily; it never deletes a `processing` row |
+
+## Idempotency and stuck keys
+
+A mutating call with an `Idempotency-Key` claims a row after `authorize` succeeds and before `run`. The same key with the same input replays the stored outcome. The same key with different input returns `conflict`.
+
+A `processing` row is never replaced or pruned, even after its TTL. A crash between `run` and storing the outcome may already have committed the mutation, so running it again could do it twice. That exact key keeps answering `conflict` (409, `retryable: true`). The Go CLI sends a fresh key on each `run`, so a stuck key only blocks a deliberate retry of that one request, with `--retry-last` or `--idempotency-key`.
+
+To clear a stuck key, an operator first checks whether the mutation happened. If it did not, the operator deletes the row; if it did, the row is left alone or the request is retried with a new key. Find the row with:
+
+```sql
+SELECT * FROM capability_idempotency
+WHERE status = 'processing' AND capability = 'create-invoice' AND idempotency_key = '<key>';
+```
+
+## Caller
+
+The caller comes from the token row (`cli` or `http`) or from server code (`Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
+
+## Development
+
+From `packages/laravel-capabilities-rust`:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+cargo test --features mysql,postgres,sqlite
+cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
+```
+
+Tests are unit tests against in-memory stores and a fake `Db`, with no database and no server. The single exception is `tests/app.rs`, which boots an in-process app with no network or SQL. The wire contract this crate replays lives in `tests/fixtures/wire/v1/`, synced from the monorepo's `contract/wire/v1` ([source](https://github.com/rawphp/laravel-capabilities-monorepo/tree/main/contract/wire/v1)).
