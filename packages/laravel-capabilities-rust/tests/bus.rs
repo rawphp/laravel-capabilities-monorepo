@@ -937,3 +937,111 @@ fn a_failure_round_trips_through_json() {
     let back: Failure = serde_json::from_value(serde_json::to_value(&failure).unwrap()).unwrap();
     assert_eq!(back, failure);
 }
+
+thread_local! {
+    static AUDIT_RESULTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records the `result` of every `capabilities::audit` event, per thread. It is the global
+/// subscriber: a scoped one (`set_default`) misses events whenever another test thread
+/// registers the audit callsite first, because `tracing` then caches it as disabled.
+struct AuditRecorder;
+
+impl AuditRecorder {
+    /// Install the recorder once and return the lines this thread has written so far.
+    fn results() -> Vec<String> {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| tracing::subscriber::set_global_default(AuditRecorder).unwrap());
+        AUDIT_RESULTS.with(|lines| lines.borrow().clone())
+    }
+}
+
+impl tracing::Subscriber for AuditRecorder {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Result(String);
+        impl tracing::field::Visit for Result {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "result" {
+                    self.0 = value.to_string();
+                }
+            }
+
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        if event.metadata().target() == "capabilities::audit" {
+            let mut result = Result(String::new());
+            event.record(&mut result);
+            AUDIT_RESULTS.with(|lines| lines.borrow_mut().push(result.0));
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn runs_and_replays_are_audited_and_early_exits_are_not() {
+    assert!(AuditRecorder::results().is_empty());
+    let h = harness();
+    let call = |key: &'static str| {
+        h.bus.invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some(key),
+        )
+    };
+
+    call("k1").await.unwrap();
+    assert_eq!(
+        AuditRecorder::results(),
+        ["success"],
+        "a run writes one line"
+    );
+    assert!(call("k1").await.unwrap().idempotent_replay);
+    assert_eq!(
+        AuditRecorder::results(),
+        ["success"; 2],
+        "a replay writes one line"
+    );
+
+    h.probe.deny("ref-create");
+    assert_eq!(call("k2").await.unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(
+        AuditRecorder::results().len(),
+        2,
+        "an authorize deny writes none"
+    );
+
+    let (bus, _) = bus_with(BrokenStore { claim: false });
+    let failure = bus
+        .invoke_value(
+            "ref-create",
+            user(1),
+            Caller::Cli,
+            common::create_body(),
+            Some("k3"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Internal);
+    assert_eq!(
+        AuditRecorder::results().len(),
+        2,
+        "a failed claim writes none"
+    );
+}

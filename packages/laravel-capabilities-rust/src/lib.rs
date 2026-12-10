@@ -15,6 +15,7 @@ mod bus;
 mod capability;
 mod error;
 mod idempotency;
+mod in_memory;
 mod provider;
 mod registry;
 mod schema;

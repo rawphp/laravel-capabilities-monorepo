@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::BoxFuture;
 use crate::error::{Failure, StoreError};
+use crate::in_memory::{Clock, lock};
 
 /// What scopes a key: the actor, the capability and the key. The caller is not part of it, so
 /// the same user replays across surfaces.
@@ -104,8 +105,6 @@ pub trait IdempotencyStore: Send + Sync {
     fn prune(&self) -> BoxFuture<'_, Result<usize, StoreError>>;
 }
 
-type Clock = Box<dyn Fn() -> SystemTime + Send + Sync>;
-
 struct Stored {
     row: IdempotencyRow,
     expires: Option<SystemTime>,
@@ -158,9 +157,7 @@ impl InMemoryIdempotencyStore {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IdempotencyIdentity, Stored>> {
-        self.rows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.rows)
     }
 }
 

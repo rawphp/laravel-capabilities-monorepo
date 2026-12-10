@@ -202,6 +202,8 @@ fn invalid(violations: Vec<Violation>) -> Failure {
 /// The answer for a key another call holds.
 fn replay(row: IdempotencyRow, hash: &str, key: &str) -> Result<Result<Value, Failure>, Failure> {
     match row {
+        // Never released, replaced or pruned, even after its TTL or a dropped call: a crash after
+        // `run` may have committed the mutation (spec, Idempotency "Crash"; RS-010).
         IdempotencyRow::Processing => Err(Failure::new(
             ErrorCode::Conflict,
             format!(
@@ -223,7 +225,10 @@ fn replay(row: IdempotencyRow, hash: &str, key: &str) -> Result<Result<Value, Fa
     }
 }
 
-/// One structured line per invocation that reached `authorize`.
+/// One structured line per invocation that ran `run` or replayed a stored outcome. The audit
+/// stage follows the store in the pipeline, so an early exit writes none: a lookup, surface,
+/// key, schema or deserialize failure, an `authorize` deny, a failed claim, and a lost claim
+/// answered with `conflict`.
 fn audit<U>(
     cx: &Invocation<U>,
     actor_type: &str,

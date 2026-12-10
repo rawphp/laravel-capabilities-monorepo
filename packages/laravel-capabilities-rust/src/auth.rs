@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::BoxFuture;
 use crate::error::StoreError;
+use crate::in_memory::{Clock, lock};
 use crate::schema::hex;
 use crate::surface::Caller;
 
@@ -34,8 +35,6 @@ struct TokenRow<U> {
     caller: String,
     expires: Option<SystemTime>,
 }
-
-type Clock = Box<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// A token store in memory, for tests and single-process apps.
 pub struct InMemoryTokenResolver<U> {
@@ -89,9 +88,7 @@ impl<U> InMemoryTokenResolver<U> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, TokenRow<U>>> {
-        self.rows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.rows)
     }
 }
 

@@ -5,8 +5,12 @@ mod common;
 
 use std::time::{Duration, SystemTime};
 
-use common::{Harness, harness, user};
-use laravel_capabilities::{API_VERSION, Api, ApiRequest, ApiResponse};
+use std::sync::Arc;
+
+use common::{Harness, User, harness, user};
+use laravel_capabilities::{
+    API_VERSION, Api, ApiRequest, ApiResponse, BoxFuture, ResolvedToken, StoreError, TokenResolver,
+};
 use serde_json::{Value, json};
 
 async fn get(h: &Harness, path: &str, token: &str) -> ApiResponse {
@@ -466,4 +470,40 @@ async fn a_lowercase_method_routes() {
         .handle(ApiRequest::new("get", "/capabilities/health").with_bearer(&token))
         .await;
     assert_eq!(response.status, 200);
+}
+
+/// A token store whose database is down.
+struct DownTokens;
+
+impl TokenResolver<User> for DownTokens {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ResolvedToken<User>>, StoreError>> {
+        Box::pin(async { Err(StoreError::new("db down")) })
+    }
+}
+
+#[tokio::test]
+async fn a_failing_token_store_is_internal_not_unauthenticated() {
+    let h = harness();
+    let api = Api::new(h.bus.clone(), Arc::new(DownTokens));
+    let response = api
+        .handle(
+            ApiRequest::new("POST", "/capabilities/ref-create")
+                .with_bearer("any")
+                .with_body(common::create_body()),
+        )
+        .await;
+    assert_eq!(response.status, 500);
+    let error = &response.body["error"];
+    assert_eq!(error["code"], "internal");
+    assert_eq!(error["retryable"], true);
+    assert_eq!(error["cli_exit"], 1);
+    assert!(
+        !error["message"].as_str().unwrap().contains("db"),
+        "store details stay in the log"
+    );
+    assert_eq!(response.body["meta"]["caller"], Value::Null);
+    assert_eq!(h.probe.total_runs(), 0);
 }

@@ -38,4 +38,6 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
     }
 }
 
+// Empty until the next phase 2 issue wires routes and config through it; issue #176 pins
+// `laravel-rust =0.3.0` and this stub.
 impl<U: Actor> ServiceProvider for CapabilitiesServiceProvider<U> {}

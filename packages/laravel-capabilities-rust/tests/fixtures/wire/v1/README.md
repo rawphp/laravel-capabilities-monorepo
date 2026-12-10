@@ -117,7 +117,9 @@ The property that matters is: **the CLI never rejects an input the server would 
   output as it is. Its `schemas` test asserts the emitted catalog equals the file and that every
   vector gets its marked verdict. Regenerate it with
   `WRITE_RUST_SCHEMAS=$PWD/contract/wire/v1/schemas/rust.json cargo test --manifest-path packages/laravel-capabilities-rust/Cargo.toml --test schemas`,
-  then run the sync tool.
+  then run the sync tool and the test again. The first run fails with "the emitted catalog
+  differs": it writes the root file but compares against the package copy, which only the sync
+  tool updates.
 - The Go unit test runs the CLI's local validator over `schemas/php.json` and over
   `schemas/rust.json`. Every `accept` vector
   must pass locally. A `reject` vector may pass locally, since the server catches it, and the
@@ -139,8 +141,9 @@ The property that matters is: **the CLI never rejects an input the server would 
    `meta.stages`, `meta.request_id` (null unless the client sent one), etags, `derived_caller`
    or the full health report. Use `{{string}}` for `message` and `{{schema}}` for schemas.
 4. Read the recorded case by hand before it lands. A recorded case freezes behaviour.
-5. Run `python3 tools/sync_wire_fixtures.py` again, then the PHP and Go suites. Both pick up
-   every file in `cases/`; no test keeps a list to edit.
+5. Run `python3 tools/sync_wire_fixtures.py` again, then the PHP, Go and Rust suites (Rust:
+   `cargo test` in `packages/laravel-capabilities-rust`). All three pick up every file in
+   `cases/`; no test keeps a list to edit.
 
 A breaking change to a pinned field bumps `RouteTable::API_VERSION` and creates
 `contract/wire/v2/`. The Go CLI's `APIVersion` follows.
