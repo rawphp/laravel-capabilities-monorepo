@@ -7,6 +7,8 @@
 #   3. Empty-range / origin-missing / squash contracts (static + pure probes)
 #   4. Temp git fixtures: strict tags, reachable range tag, squash base = unpushed
 #      commits only (never rewrites history already on origin)
+#   5. Rust gates: same cargo commands, in the same order, as the CI Rust job;
+#      run_rust_gates against a fake cargo (order, stop on failure, refusals)
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -139,6 +141,17 @@ assert_exit "flag --skip-php without --dry-run exits non-zero" 1 \
   bash "$RELEASE_SH" --skip-php
 assert_exit "flag --skip-cli without --dry-run exits non-zero" 1 \
   bash "$RELEASE_SH" --skip-cli
+assert_exit "flag --skip-rust without --dry-run exits non-zero" 1 \
+  bash "$RELEASE_SH" --skip-rust
+
+set +e
+_skip_rust_err="$(bash "$RELEASE_SH" --skip-rust 2>&1 >/dev/null)"
+set -e
+if grep -q -- 'error: --skip-rust is only allowed with --dry-run' <<<"$_skip_rust_err"; then
+  pass "flag --skip-rust without --dry-run names the error"
+else
+  fail_case "flag --skip-rust without --dry-run names the error" "stderr='$_skip_rust_err'"
+fi
 
 assert_exit "flag unknown arg exits 2" 2 bash "$RELEASE_SH" --not-a-real-flag
 
@@ -171,9 +184,40 @@ _help="$(bash "$RELEASE_SH" --help 2>&1)"
 if grep -q 'composer format:test' <<<"$_help" && grep -q 'composer analyse' <<<"$_help" \
   && grep -q 'composer test ' <<<"$_help" && grep -q 'gofmt -l' <<<"$_help" \
   && grep -q 'composer test:cli' <<<"$_help"; then
-  pass "help lists the five quality gates"
+  pass "help lists the PHP and CLI quality gates"
 else
-  fail_case "help lists the five quality gates" "--help is missing a gate command"
+  fail_case "help lists the PHP and CLI quality gates" "--help is missing a gate command"
+fi
+
+if grep -q -- '--skip-rust' <<<"$_help"; then
+  pass "help documents --skip-rust"
+else
+  fail_case "help documents --skip-rust" "flag missing from --help"
+fi
+
+if grep -q 'cargo fmt --check' <<<"$_help" \
+  && grep -q 'cargo clippy --all-targets -- -D warnings' <<<"$_help" \
+  && grep -q 'cargo test' <<<"$_help" \
+  && grep -q 'cargo llvm-cov' <<<"$_help" \
+  && grep -q -- '--fail-under-lines 95' <<<"$_help" \
+  && grep -q 'mysql,postgres,sqlite' <<<"$_help" \
+  && grep -q 'laravel_db' <<<"$_help"; then
+  pass "help lists the Rust quality gates"
+else
+  fail_case "help lists the Rust quality gates" "--help is missing a cargo gate, the database features or the coverage allowlist"
+fi
+
+if sed -n '/^# Quality gates/,/^# Matches CI/p' "$RELEASE_SH" | grep -q 'cargo llvm-cov' \
+  && sed -n '/^# Quality gates/,/^# Matches CI/p' "$RELEASE_SH" | grep -q 'cargo fmt --check'; then
+  pass "Quality gates comment block lists the Rust gates"
+else
+  fail_case "Quality gates comment block lists the Rust gates" "header comment has no cargo gates"
+fi
+
+if grep -q "'    - rust: " "$RELEASE_SH" && grep -q 'rust: SKIPPED (--skip-rust, dry-run only)' "$RELEASE_SH"; then
+  pass "printed plan lists the Rust gates (or their dry-run skip)"
+else
+  fail_case "printed plan lists the Rust gates (or their dry-run skip)" "plan has no rust gate line"
 fi
 
 if grep -q 'tag only — no branch push' "$RELEASE_SH"; then
@@ -415,6 +459,141 @@ if grep -q 'changelog_problems "\$ROOT"' "$RELEASE_SH"; then
   pass "release.sh checks CHANGELOG readiness for the new tag"
 else
   fail_case "release.sh checks CHANGELOG readiness for the new tag" "changelog_problems not called on ROOT"
+fi
+
+printf '\n-- Rust gates match the CI Rust job (.github/workflows/tests.yml) --\n'
+WORKFLOW="$ROOT/.github/workflows/tests.yml"
+_ci_rust_job="$(awk '
+  /^  rust:/ { in_job = 1; next }
+  in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+  in_job { print }
+' "$WORKFLOW")"
+_ci_rust_runs="$(sed -n 's/^ *run: \(..*\)$/\1/p' <<<"$_ci_rust_job")"
+_ci_allowlist="$(sed -n "s/^ *COVERAGE_ALLOWLIST: '\(.*\)'\$/\1/p" <<<"$_ci_rust_job")"
+_rel_rust_fn="$(extract_fn run_rust_gates)"
+_rel_rust_runs="$(sed -n 's/^ *\(cargo .*\)$/\1/p' <<<"$_rel_rust_fn")"
+
+if [[ -n "$_ci_rust_runs" ]] && grep -q 'working-directory: packages/laravel-capabilities-rust' <<<"$_ci_rust_job"; then
+  pass "CI Rust job found (runs in packages/laravel-capabilities-rust)"
+else
+  fail_case "CI Rust job found (runs in packages/laravel-capabilities-rust)" "no rust job run steps in $WORKFLOW"
+fi
+assert_eq "run_rust_gates runs the CI Rust job's cargo commands, in order" "$_ci_rust_runs" "$_rel_rust_runs"
+if [[ -n "$_ci_allowlist" ]] && grep -qF "COVERAGE_ALLOWLIST='$_ci_allowlist'" <<<"$_rel_rust_fn"; then
+  pass "run_rust_gates uses the CI coverage allowlist ($_ci_allowlist)"
+else
+  fail_case "run_rust_gates uses the CI coverage allowlist" "CI='$_ci_allowlist' not set in run_rust_gates"
+fi
+if grep -A2 '^if \[\[ "\$SKIP_RUST" -eq 0 \]\]; then' "$RELEASE_SH" | grep -q '^  run_rust_gates$'; then
+  pass "release.sh runs run_rust_gates unless --skip-rust"
+else
+  fail_case "release.sh runs run_rust_gates unless --skip-rust" "run_rust_gates not wired to SKIP_RUST"
+fi
+if sed -n '/^MESSAGE="Release/,/^Commit:/p' "$RELEASE_SH" | grep -q '  - rust: cargo'; then
+  pass "tag message lists the Rust gates"
+else
+  fail_case "tag message lists the Rust gates" "annotated tag message has no rust gate line"
+fi
+
+printf '\n-- Rust gates (run_rust_gates with a fake cargo) --\n'
+# shellcheck disable=SC1090
+eval "$_rel_rust_fn" 2>/dev/null || true
+_tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
+cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
+trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
+mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate"
+cat >"$_tmp_rs/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${PWD##*/}" "$*" >>"$FAKE_CARGO_LOG"
+if [[ -n "${FAKE_CARGO_FAIL:-}" && "$*" == "$FAKE_CARGO_FAIL" ]]; then
+  exit 101
+fi
+exit 0
+EOF
+chmod +x "$_tmp_rs/bin/cargo"
+
+# Runs run_rust_gates in a subshell with errexit on and release.sh's exiting fail(),
+# as release.sh runs it. Args: root, PATH, cargo call log, cargo args to fail on.
+run_fake_rust_gates() {
+  (
+    set -e
+    fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+    log() { :; }
+    ROOT="$1"
+    PATH="$2"
+    export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}"
+    : >"$FAKE_CARGO_LOG"
+    run_rust_gates
+  )
+}
+
+if declare -F run_rust_gates >/dev/null; then
+  _rs_crate="laravel-capabilities-rust"
+  set +e
+  run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/ok.log" >/dev/null 2>&1
+  _rs_rc=$?
+  set -e
+  assert_eq "run_rust_gates passes when every cargo gate passes" "0" "$_rs_rc"
+  assert_eq "run_rust_gates runs every cargo gate in the crate, in CI order" \
+    "$_rs_crate|llvm-cov --version
+$_rs_crate|fmt --check
+$_rs_crate|clippy --all-targets -- -D warnings
+$_rs_crate|clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+$_rs_crate|test
+$_rs_crate|test --features mysql,postgres,sqlite
+$_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" \
+    "$(cat "$_tmp_rs/ok.log")"
+
+  set +e
+  run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/clippy.log" \
+    "clippy --all-targets -- -D warnings" >/dev/null 2>&1
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && ! grep -q '|test' "$_tmp_rs/clippy.log" && ! grep -q 'fail-under-lines' "$_tmp_rs/clippy.log"; then
+    pass "run_rust_gates stops at the first failing cargo gate"
+  else
+    fail_case "run_rust_gates stops at the first failing cargo gate" "rc=$_rs_rc log='$(cat "$_tmp_rs/clippy.log")'"
+  fi
+
+  set +e
+  run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/cov.log" \
+    "llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" >/dev/null 2>&1
+  _rs_rc=$?
+  set -e
+  assert_eq "run_rust_gates fails when the coverage floor fails" "1" "$((_rs_rc != 0))"
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/nollvm.log" "llvm-cov --version" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q 'cargo-llvm-cov' <<<"$_rs_err" && ! grep -q 'fmt --check' "$_tmp_rs/nollvm.log"; then
+    pass "run_rust_gates refuses before any gate when cargo llvm-cov is missing"
+  else
+    fail_case "run_rust_gates refuses before any gate when cargo llvm-cov is missing" "rc=$_rs_rc err='$_rs_err'"
+  fi
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/nocargo" "$_tmp_rs/nocargo.log" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q 'cargo not found on PATH' <<<"$_rs_err"; then
+    pass "run_rust_gates refuses when cargo is not on PATH"
+  else
+    fail_case "run_rust_gates refuses when cargo is not on PATH" "rc=$_rs_rc err='$_rs_err'"
+  fi
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/nocrate" "$_tmp_rs/bin:$PATH" "$_tmp_rs/nocrate.log" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q 'packages/laravel-capabilities-rust missing' <<<"$_rs_err" \
+    && [[ ! -s "$_tmp_rs/nocrate.log" ]]; then
+    pass "run_rust_gates refuses when the crate is missing"
+  else
+    fail_case "run_rust_gates refuses when the crate is missing" "rc=$_rs_rc err='$_rs_err'"
+  fi
+else
+  fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() missing from release.sh"
 fi
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"
