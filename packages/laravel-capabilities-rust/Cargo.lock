@@ -1595,6 +1595,8 @@ dependencies = [
 name = "laravel-capabilities"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "http",
  "jsonschema",
  "laravel-rust",
  "rand",
