@@ -652,6 +652,14 @@ async fn a_processing_row_past_its_ttl_is_never_replaced_and_run_is_never_reache
                 "{}",
                 statement.sql
             );
+            if statement.sql.starts_with("UPDATE") || statement.sql.contains("ON CONFLICT") {
+                let guard = statement.sql.replace("capability_idempotency.", "");
+                assert!(
+                    guard.contains("status = 'completed' AND expires_at <="),
+                    "{}",
+                    statement.sql
+                );
+            }
         }
         let now = NOW + 25 * 3600;
         assert_eq!(sent[0].params.get(5), Some(&int(now)));
@@ -919,6 +927,10 @@ async fn issue_rejects_a_bad_name_user_or_expiry_before_any_statement() {
     let (db, _, tokens) = sql_tokens(Dialect::MySql, &[42]);
     assert_eq!(
         tokens.issue("42", "", "cli", None).await.unwrap_err(),
+        TokenError::InvalidName
+    );
+    assert_eq!(
+        tokens.issue("42", "   ", "cli", None).await.unwrap_err(),
         TokenError::InvalidName
     );
     assert_eq!(

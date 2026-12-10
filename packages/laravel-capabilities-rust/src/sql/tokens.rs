@@ -15,7 +15,7 @@ use crate::error::StoreError;
 use crate::schema::hex;
 use crate::surface::Caller;
 
-const TABLE: &str = "capability_tokens";
+const TABLE: &str = super::tables::TOKENS;
 
 const RESOLVE: &str =
     "SELECT user_id, caller, expires_at FROM capability_tokens WHERE token_hash = ?";
@@ -23,9 +23,7 @@ const ISSUE: &str = "INSERT INTO capability_tokens (user_id, name, caller, token
 const ISSUED_ID: &str = "SELECT id FROM capability_tokens WHERE token_hash = ?";
 const REVOKE: &str = "DELETE FROM capability_tokens WHERE id = ?";
 
-/// The widths of the `name` and `user_id` columns, in characters.
-const NAME_WIDTH: usize = 255;
-const USER_ID_WIDTH: usize = 191;
+use super::tables::{NAME_WIDTH, USER_ID_WIDTH};
 
 /// Resolves bearer tokens against `capability_tokens`. `Ok(None)` for an unknown token, a row
 /// whose `expires_at` has passed, a caller other than `cli` or `http`, or a user the

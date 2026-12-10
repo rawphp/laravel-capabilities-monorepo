@@ -13,6 +13,7 @@ use crate::BoxFuture;
 use crate::error::StoreError;
 
 mod idempotency;
+pub(crate) mod tables;
 mod tokens;
 
 pub use idempotency::SqlIdempotencyStore;

@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use super::{Clock, Column, Db, Row, SqlValue, unix_seconds};
+use super::{Clock, Column, Db, Row, SqlValue, tables, unix_seconds};
 use crate::BoxFuture;
 use crate::error::StoreError;
 use crate::idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, StoredOutcome,
 };
 
-const TABLE: &str = "capability_idempotency";
+const TABLE: &str = tables::IDEMPOTENCY;
 
 const UPSERT_CLAIM: &str = "INSERT INTO capability_idempotency (actor_type, actor_id, capability, idempotency_key, status, request_hash, outcome, expires_at, created_at) VALUES (?, ?, ?, ?, 'processing', ?, NULL, NULL, ?) ON CONFLICT (actor_type, actor_id, capability, idempotency_key) DO UPDATE SET status = 'processing', request_hash = excluded.request_hash, outcome = NULL, expires_at = NULL, created_at = excluded.created_at WHERE capability_idempotency.status = 'completed' AND capability_idempotency.expires_at <= ?";
 const INSERT_IGNORE_CLAIM: &str = "INSERT IGNORE INTO capability_idempotency (actor_type, actor_id, capability, idempotency_key, status, request_hash, outcome, expires_at, created_at) VALUES (?, ?, ?, ?, 'processing', ?, NULL, NULL, ?)";
@@ -25,20 +25,21 @@ const CLAIM_ATTEMPTS: usize = 3;
 
 /// The identity columns and their widths, in characters, as the migration creates them.
 const WIDTHS: [(&str, usize); 4] = [
-    ("actor_type", 64),
-    ("actor_id", 128),
-    ("capability", 128),
-    ("idempotency_key", 128),
+    ("actor_type", tables::ACTOR_TYPE_WIDTH),
+    ("actor_id", tables::ACTOR_ID_WIDTH),
+    ("capability", tables::CAPABILITY_WIDTH),
+    ("idempotency_key", tables::KEY_WIDTH),
 ];
 
 /// The idempotency store on SQL.
 ///
-/// A claim is one atomic statement that inserts a `processing` row, or takes over a
-/// `completed` row whose `expires_at` has passed. A `processing` row is never replaced: a call
-/// that crashed mid-run leaves its key answering `conflict` until an operator deletes the row.
-/// On MySQL and MariaDB the claim is `INSERT IGNORE` followed by an `UPDATE` guarded to an
-/// expired completed row; InnoDB's `UPDATE` reads the latest committed row, so two calls can
-/// never both claim.
+/// A claim inserts a `processing` row, or takes over a `completed` row whose `expires_at` has
+/// passed. A `processing` row is never replaced: a call that crashed mid-run leaves its key
+/// answering `conflict` until an operator deletes the row. On PostgreSQL and SQLite the claim
+/// is one atomic `INSERT … ON CONFLICT DO UPDATE … WHERE`. MySQL and MariaDB have no
+/// conditional upsert, so there it is two statements, each atomic on its own: `INSERT IGNORE`,
+/// then an `UPDATE` guarded to an expired completed row. InnoDB's `UPDATE` reads the latest
+/// committed row, so two calls can never both claim.
 pub struct SqlIdempotencyStore {
     db: Arc<dyn Db>,
     clock: Clock,

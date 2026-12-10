@@ -420,7 +420,7 @@ Non-blocking notes from the council's final round, for the implementation plan t
 
 - Give `ref-create` a `format` field (for example `uuid`) with a format-invalid `reject` vector. `format` is the one keyword where the CLI can be stricter than the server, so confirm both servers assert `format` (the Rust `jsonschema` crate may treat it as annotation only under draft 2020-12 unless configured).
 - Document the way out for a stuck `processing` key: an operator deletes the row after checking whether the mutation happened. The `conflict` message names the key and says it may be a crashed request. No command in v1.
-- "One atomic statement" for the claim may be a statement or a locked transaction. MySQL has no conditional upsert, so the fake-`Db` tests assert the claim for each supported dialect, and the plan names those dialects.
+- "One atomic statement" for the claim may be a statement or a locked transaction. MySQL has no conditional upsert, so the fake-`Db` tests assert the claim for each supported dialect, and the plan names those dialects. Settled in phase 2: PostgreSQL and SQLite claim with one `INSERT … ON CONFLICT DO UPDATE … WHERE`; MySQL 8 and MariaDB claim with an `INSERT IGNORE`, then an `UPDATE` guarded to an expired completed row, each atomic on its own. Neither path ever replaces a `processing` row. On MySQL and MariaDB the idempotency table uses the binary `utf8mb4_bin` collation so the identity compares byte for byte, as on the other dialects.
 - Repeat in the skill that a handler passes its own `Caller` and never reads `X-Capabilities-Caller`.
 - Optional: a shared two-step case replaying a stored `domain_error`.
 
