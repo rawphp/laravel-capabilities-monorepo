@@ -4,7 +4,8 @@
 //! and output, `authorize` and a single `run`. Every entry point — the HTTP API through
 //! [`Api::handle`] and in-process calls through [`CapabilityBus::invoke`] — runs the same
 //! pipeline: look up, surface check, idempotency key, schema validation, deserialize, authorize,
-//! idempotency claim, run, output validation, store, audit line, envelope.
+//! idempotency claim, run, output validation, store, audit line, envelope. A surface or
+//! `authorize` deny is audited too, as in PHP.
 
 use std::future::Future;
 use std::pin::Pin;

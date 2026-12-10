@@ -83,11 +83,19 @@ impl<U: Actor> CapabilityBus<U> {
                 format!("Unknown capability \"{name}\"."),
             ));
         };
+        let actor_type = user.actor_type().to_string();
+        let actor_id = user.actor_id();
+        let cx = Invocation::new(user, caller, entry.name());
         if !entry.effective_surfaces().allows(caller) {
-            return Err(Failure::new(
-                ErrorCode::Forbidden,
-                format!("Capability \"{name}\" is not available on the {caller} surface."),
-            ));
+            return denied(
+                &cx,
+                &actor_type,
+                &actor_id,
+                Failure::new(
+                    ErrorCode::Forbidden,
+                    format!("Capability \"{name}\" is not available on the {caller} surface."),
+                ),
+            );
         }
 
         let key = resolve_key(&mut input, idempotency_key)?;
@@ -97,10 +105,14 @@ impl<U: Actor> CapabilityBus<U> {
             return Err(invalid(violations));
         }
 
-        let actor_type = user.actor_type().to_string();
-        let actor_id = user.actor_id();
-        let cx = Invocation::new(user, caller, entry.name());
-        let prepared = entry.handler.prepare(&cx, input).await?;
+        let prepared = match entry.handler.prepare(&cx, input).await {
+            Ok(prepared) => prepared,
+            // `prepare` answers `forbidden` only for an `authorize` deny.
+            Err(failure) if failure.code == ErrorCode::Forbidden => {
+                return denied(&cx, &actor_type, &actor_id, failure);
+            }
+            Err(failure) => return Err(failure),
+        };
 
         let identity = match key {
             Some(key) if entry.mutates() => {
@@ -225,10 +237,25 @@ fn replay(row: IdempotencyRow, hash: &str, key: &str) -> Result<Result<Value, Fa
     }
 }
 
-/// One structured line per invocation that ran `run` or replayed a stored outcome. The audit
-/// stage follows the store in the pipeline, so an early exit writes none: a lookup, surface,
-/// key, schema or deserialize failure, an `authorize` deny, a failed claim, and a lost claim
-/// answered with `conflict`.
+/// A surface or `authorize` deny: audited, as PHP audits gate and authorize denies.
+fn denied<U>(
+    cx: &Invocation<U>,
+    actor_type: &str,
+    actor_id: &str,
+    failure: Failure,
+) -> Result<Invoked, Failure> {
+    let outcome = Err(failure);
+    audit(cx, actor_type, actor_id, &outcome, false);
+    outcome.map(|data| Invoked {
+        data,
+        idempotent_replay: false,
+    })
+}
+
+/// One structured line per invocation that ran `run`, replayed a stored outcome, or was denied
+/// on its surface or by `authorize`. Like PHP, other early exits write none: an unknown name,
+/// a key, schema or deserialize failure, a failed claim, and a lost claim answered with
+/// `conflict`.
 fn audit<U>(
     cx: &Invocation<U>,
     actor_type: &str,

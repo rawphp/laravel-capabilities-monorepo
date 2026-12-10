@@ -308,6 +308,7 @@ impl Capability<User> for LooseCap {
 
 #[tokio::test]
 async fn input_that_fails_to_deserialize_is_validation_failed_at_root() {
+    assert!(AuditRecorder::results().is_empty());
     let probe = Arc::new(Probe::default());
     let h = harness_with(
         RegistryBuilder::new().add(LooseCap(probe.clone())),
@@ -329,6 +330,10 @@ async fn input_that_fails_to_deserialize_is_validation_failed_at_root() {
     );
     assert_eq!(h.probe.total_runs(), 0);
     assert!(h.store.is_empty());
+    assert!(
+        AuditRecorder::results().is_empty(),
+        "a deserialize failure writes no audit line"
+    );
 }
 
 #[tokio::test]
@@ -993,7 +998,7 @@ impl tracing::Subscriber for AuditRecorder {
 }
 
 #[tokio::test]
-async fn runs_and_replays_are_audited_and_early_exits_are_not() {
+async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
     assert!(AuditRecorder::results().is_empty());
     let h = harness();
     let call = |key: &'static str| {
@@ -1019,12 +1024,44 @@ async fn runs_and_replays_are_audited_and_early_exits_are_not() {
         "a replay writes one line"
     );
 
-    h.probe.deny("ref-create");
-    assert_eq!(call("k2").await.unwrap_err().code, ErrorCode::Forbidden);
+    let mut invalid = common::create_body();
+    invalid["quantity"] = json!(0);
+    let failure = h
+        .bus
+        .invoke_value("ref-create", user(1), Caller::Cli, invalid, Some("k2"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
     assert_eq!(
         AuditRecorder::results().len(),
         2,
-        "an authorize deny writes none"
+        "a validation failure writes none"
+    );
+
+    h.probe.deny("ref-create");
+    assert_eq!(call("k2").await.unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(
+        AuditRecorder::results(),
+        ["success", "success", "forbidden"],
+        "an authorize deny writes one line"
+    );
+
+    let failure = h
+        .bus
+        .invoke_value(
+            "ref-http-only",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(
+        AuditRecorder::results(),
+        ["success", "success", "forbidden", "forbidden"],
+        "a surface deny writes one line"
     );
 
     let (bus, _) = bus_with(BrokenStore { claim: false });
@@ -1041,7 +1078,7 @@ async fn runs_and_replays_are_audited_and_early_exits_are_not() {
     assert_eq!(failure.code, ErrorCode::Internal);
     assert_eq!(
         AuditRecorder::results().len(),
-        2,
+        4,
         "a failed claim writes none"
     );
 }
