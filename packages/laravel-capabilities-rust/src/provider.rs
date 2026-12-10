@@ -143,13 +143,6 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         Ok(())
     }
 
-    /// Install for the app's `capabilities` section, or the defaults when it has none. An error
-    /// registers nothing and is kept for [`boot_result`](Self::boot_result).
-    pub fn register_routes(&self, config: &Config, routing: &mut Routing) {
-        let result = self.install(&section(config), routing);
-        *self.boot_error.lock().unwrap() = result.err();
-    }
-
     /// Mount for the app's config and register the routes, the bus, the commands, the daily
     /// prune and the migrations. An error registers nothing and is kept for
     /// [`boot_result`](Self::boot_result).
@@ -177,7 +170,7 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         *self.boot_error.lock().unwrap() = None;
     }
 
-    /// What the `boot` hook answers: the error `register_routes` kept, if any.
+    /// What the `boot` hook answers: the error `register` kept, if any.
     pub fn boot_result(&self) -> laravel::Result<()> {
         match self.boot_error.lock().unwrap().clone() {
             Some(error) => Err(error.into()),

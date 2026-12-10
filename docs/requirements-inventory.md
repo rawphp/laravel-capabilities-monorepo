@@ -5863,12 +5863,11 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: callers_name_their_surface [RS-009]
 - [x] rust: the_provider_holds_the_one_registration_path [RS-015]
 
-### `tests/provider.rs` (9)
+### `tests/provider.rs` (8)
 
 - [x] rust: an_unknown_surface_fails_mount [RS-005]
 - [x] rust: a_bad_capability_fails_mount [RS-005]
 - [x] rust: an_unknown_surface_fails_install_and_registers_nothing [RS-005]
-- [x] rust: register_reads_the_section_and_boot_reports_its_error [RS-005]
 - [x] rust: none_is_an_unknown_surface_like_any_other_name [RS-005]
 - [x] rust: without_http_or_cli_the_mount_has_no_routes [RS-015]
 - [x] rust: without_http_or_cli_install_registers_no_route_file [RS-015]
@@ -5943,7 +5942,7 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: prune_removes_only_expired_completed_rows [RS-010]
 - [x] rust: every_identity_component_scopes_the_key [RS-010]
 
-### `tests/sql.rs` (18)
+### `tests/sql.rs` (20)
 
 - [x] rust: an_unknown_token_resolves_to_none [RS-006]
 - [x] rust: a_token_expires_at_its_expiry [RS-006]
@@ -5956,6 +5955,8 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 - [x] rust: mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_update [RS-010]
 - [x] rust: postgres_and_sqlite_take_over_only_an_expired_completed_row_in_the_same_upsert [RS-010]
 - [x] rust: prune_deletes_only_expired_completed_rows [RS-010]
+- [x] rust: prune_deletes_in_batches_of_a_thousand_until_one_comes_back_short [RS-010]
+- [x] rust: an_identity_ending_in_a_space_is_a_store_error_before_any_statement [RS-010]
 - [x] rust: the_bus_claims_runs_and_completes_once_through_sql [RS-010]
 - [x] rust: the_bus_replays_a_completed_row_with_the_same_hash_without_running [RS-010]
 - [x] rust: the_bus_answers_conflict_for_a_completed_row_with_another_hash [RS-010]

@@ -22,7 +22,7 @@ Tokens and idempotency claims live in the app's SQL database. These dialects are
 
 MySQL has no conditional upsert, so on MySQL and MariaDB the idempotency claim is two statements, each atomic on its own. An `INSERT IGNORE` claims a new key. When the key already has a row, an `UPDATE` takes it over only if that row is completed and expired. PostgreSQL and SQLite claim with a single `INSERT … ON CONFLICT DO UPDATE … WHERE`.
 
-The idempotency identity (actor type, actor id, capability and key) compares byte for byte on every dialect, so keys that differ only in case are different keys. On MySQL and MariaDB the `capability_idempotency` table is created as `utf8mb4` with the binary `utf8mb4_bin` collation for this, and its stored outcome is a `LONGTEXT`.
+The idempotency identity (actor type, actor id, capability and key) compares byte for byte on every dialect, so keys that differ only in case are different keys. A value that ends in a space is refused, because MySQL's binary collation ignores trailing spaces when it compares. On MySQL and MariaDB the `capability_idempotency` table is created as `utf8mb4` with the binary `utf8mb4_bin` collation for this, and its stored outcome is a `LONGTEXT`.
 
 ## Install
 

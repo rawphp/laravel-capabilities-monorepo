@@ -17,8 +17,13 @@ const INSERT_IGNORE_CLAIM: &str = "INSERT IGNORE INTO capability_idempotency (ac
 const TAKEOVER: &str = "UPDATE capability_idempotency SET status = 'processing', request_hash = ?, outcome = NULL, expires_at = NULL, created_at = ? WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ? AND status = 'completed' AND expires_at <= ?";
 const READ_ROW: &str = "SELECT status, request_hash, outcome FROM capability_idempotency WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ?";
 const COMPLETE: &str = "UPDATE capability_idempotency SET status = 'completed', request_hash = ?, outcome = ?, expires_at = ? WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ? AND status = 'processing'";
-const PRUNE: &str =
-    "DELETE FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ?";
+const PRUNE_BATCH_MYSQL: &str =
+    "DELETE FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ? LIMIT 1000";
+/// The outer condition repeats the inner one, so a row taken over after the subquery read it
+/// is re-checked and kept.
+const PRUNE_BATCH: &str = "DELETE FROM capability_idempotency WHERE id IN (SELECT id FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ? LIMIT 1000) AND status = 'completed' AND expires_at <= ?";
+/// The `LIMIT` of each prune batch.
+const PRUNE_BATCH_SIZE: u64 = 1000;
 
 /// How often a claim is retried when the row it lost to is gone before it can be read.
 const CLAIM_ATTEMPTS: usize = 3;
@@ -60,8 +65,8 @@ impl SqlIdempotencyStore {
         self
     }
 
-    fn sql(&self, sql: &str) -> String {
-        self.db.dialect().placeholders(sql)
+    fn sql(&self, sql: &str) -> Result<String, StoreError> {
+        Ok(self.db.dialect()?.placeholders(sql))
     }
 
     async fn claim_row(
@@ -69,7 +74,7 @@ impl SqlIdempotencyStore {
         identity: &IdempotencyIdentity,
         request_hash: &str,
     ) -> Result<Claim, StoreError> {
-        check_widths(identity)?;
+        check_identity(identity)?;
         for _ in 0..CLAIM_ATTEMPTS {
             if self.try_claim(identity, request_hash).await? {
                 return Ok(Claim::Claimed);
@@ -92,12 +97,13 @@ impl SqlIdempotencyStore {
         request_hash: &str,
     ) -> Result<bool, StoreError> {
         let now = unix_seconds(&self.clock);
+        let dialect = self.db.dialect()?;
         let mut params = identity_params(identity);
         params.push(SqlValue::Text(request_hash.to_string()));
         params.push(SqlValue::Int(now));
-        if !self.db.dialect().is_mysql() {
+        if !dialect.is_mysql() {
             params.push(SqlValue::Int(now));
-            let sql = self.sql(UPSERT_CLAIM);
+            let sql = dialect.placeholders(UPSERT_CLAIM);
             return Ok(self.db.execute(&sql, &params).await? == 1);
         }
         if self.db.execute(INSERT_IGNORE_CLAIM, &params).await? == 1 {
@@ -113,7 +119,7 @@ impl SqlIdempotencyStore {
         &self,
         identity: &IdempotencyIdentity,
     ) -> Result<Option<IdempotencyRow>, StoreError> {
-        let sql = self.sql(READ_ROW);
+        let sql = self.sql(READ_ROW)?;
         let rows = self
             .db
             .select(
@@ -134,7 +140,7 @@ impl SqlIdempotencyStore {
         outcome: &StoredOutcome,
         ttl: Duration,
     ) -> Result<(), StoreError> {
-        check_widths(identity)?;
+        check_identity(identity)?;
         // An outcome is a JSON value or a failure of strings and numbers: it always encodes.
         let stored = serde_json::to_string(outcome).expect("a stored outcome encodes as JSON");
         let ttl = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
@@ -145,7 +151,7 @@ impl SqlIdempotencyStore {
             SqlValue::Int(expires_at),
         ];
         params.extend(identity_params(identity));
-        let sql = self.sql(COMPLETE);
+        let sql = self.sql(COMPLETE)?;
         match self.db.execute(&sql, &params).await? {
             1 => Ok(()),
             _ => Err(StoreError::new(format!(
@@ -155,11 +161,24 @@ impl SqlIdempotencyStore {
         }
     }
 
+    /// Delete expired completed rows in batches of [`PRUNE_BATCH_SIZE`], so no one statement
+    /// holds the table's locks for long, until a batch deletes fewer.
     async fn prune_rows(&self) -> Result<usize, StoreError> {
-        let sql = self.sql(PRUNE);
-        let now = unix_seconds(&self.clock);
-        let deleted = self.db.execute(&sql, &[SqlValue::Int(now)]).await?;
-        Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
+        let dialect = self.db.dialect()?;
+        let now = SqlValue::Int(unix_seconds(&self.clock));
+        let (sql, params) = if dialect.is_mysql() {
+            (PRUNE_BATCH_MYSQL.to_string(), vec![now])
+        } else {
+            (dialect.placeholders(PRUNE_BATCH), vec![now.clone(), now])
+        };
+        let mut deleted: u64 = 0;
+        loop {
+            let batch = self.db.execute(&sql, &params).await?;
+            deleted = deleted.saturating_add(batch);
+            if batch < PRUNE_BATCH_SIZE {
+                return Ok(usize::try_from(deleted).unwrap_or(usize::MAX));
+            }
+        }
     }
 }
 
@@ -199,9 +218,10 @@ fn identity_params(identity: &IdempotencyIdentity) -> Vec<SqlValue> {
     .collect()
 }
 
-/// Refuse an identity wider than its columns, which MySQL would truncate under
-/// `INSERT IGNORE` and so match another identity's row.
-fn check_widths(identity: &IdempotencyIdentity) -> Result<(), StoreError> {
+/// Refuse an identity MySQL would match to another identity's row: a value wider than its
+/// column, which `INSERT IGNORE` truncates, or one that ends in a space, which `utf8mb4_bin`
+/// ignores when it compares.
+fn check_identity(identity: &IdempotencyIdentity) -> Result<(), StoreError> {
     let values = [
         identity.actor_type(),
         identity.actor_id(),
@@ -212,6 +232,11 @@ fn check_widths(identity: &IdempotencyIdentity) -> Result<(), StoreError> {
         if value.chars().count() > width {
             return Err(StoreError::new(format!(
                 "The idempotency {column} is too long: at most {width} characters."
+            )));
+        }
+        if value.ends_with(' ') {
+            return Err(StoreError::new(format!(
+                "The idempotency {column} ends in a space."
             )));
         }
     }

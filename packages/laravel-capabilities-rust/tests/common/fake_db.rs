@@ -29,6 +29,8 @@ pub enum Reply {
 
 pub struct FakeDb {
     dialect: Dialect,
+    /// Set by [`FakeDb::unreachable`]: the connection cannot be resolved.
+    unreachable: Mutex<bool>,
     replies: Mutex<VecDeque<Reply>>,
     sent: Mutex<Vec<Sent>>,
 }
@@ -37,9 +39,15 @@ impl FakeDb {
     pub fn new(dialect: Dialect) -> Arc<Self> {
         Arc::new(Self {
             dialect,
+            unreachable: Mutex::new(false),
             replies: Mutex::new(VecDeque::new()),
             sent: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Make the connection unresolvable: `dialect` answers an error.
+    pub fn unreachable(&self) {
+        *self.unreachable.lock().unwrap() = true;
     }
 
     /// Queue the answers, in statement order.
@@ -77,8 +85,11 @@ impl FakeDb {
 }
 
 impl Db for FakeDb {
-    fn dialect(&self) -> Dialect {
-        self.dialect
+    fn dialect(&self) -> Result<Dialect, StoreError> {
+        if *self.unreachable.lock().unwrap() {
+            return Err(StoreError::new("no connection"));
+        }
+        Ok(self.dialect)
     }
 
     fn select<'a>(

@@ -46,7 +46,8 @@ mod definitions {
     /// `capability_idempotency`. The identity compares byte for byte on every dialect: on MySQL
     /// and MariaDB the table is `utf8mb4` with the binary `utf8mb4_bin` collation, so keys or
     /// actor ids that differ only in case or accents are different rows, as they are on
-    /// PostgreSQL and SQLite. The outcome is `LONGTEXT` on MySQL and MariaDB, where `TEXT`
+    /// PostgreSQL and SQLite. That collation ignores trailing spaces, so the store refuses a value
+    /// that ends in one. The outcome is `LONGTEXT` on MySQL and MariaDB, where `TEXT`
     /// holds only 64 KiB.
     pub(crate) fn idempotency(table: &mut Blueprint) {
         table.charset("utf8mb4");

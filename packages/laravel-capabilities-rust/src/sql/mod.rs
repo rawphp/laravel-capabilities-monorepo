@@ -56,12 +56,40 @@ impl Dialect {
     }
 }
 
+/// The dialect of a Laravel for Rust connection's driver.
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+impl From<laravel::db::Driver> for Dialect {
+    fn from(driver: laravel::db::Driver) -> Self {
+        use laravel::db::Driver;
+        match driver {
+            Driver::MySql => Dialect::MySql,
+            Driver::MariaDb => Dialect::MariaDb,
+            Driver::Postgres => Dialect::Postgres,
+            Driver::Sqlite => Dialect::Sqlite,
+        }
+    }
+}
+
 /// A bound parameter or a selected column value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SqlValue {
     Null,
     Int(i64),
     Text(String),
+}
+
+/// A nullable integer column: `NULL` is [`SqlValue::Null`].
+impl From<Option<i64>> for SqlValue {
+    fn from(value: Option<i64>) -> Self {
+        value.map_or(SqlValue::Null, SqlValue::Int)
+    }
+}
+
+/// A nullable text column: `NULL` is [`SqlValue::Null`].
+impl From<Option<String>> for SqlValue {
+    fn from(value: Option<String>) -> Self {
+        value.map_or(SqlValue::Null, SqlValue::Text)
+    }
 }
 
 /// The type a selected column decodes to. Each column may also be `NULL`.
@@ -76,7 +104,8 @@ pub enum Column {
 /// An implementation decodes each selected column as `columns` asks, `NULL` as
 /// [`SqlValue::Null`], and passes `sql` to the driver unchanged.
 pub trait Db: Send + Sync {
-    fn dialect(&self) -> Dialect;
+    /// The dialect the next statement runs in; an error when the connection cannot be reached.
+    fn dialect(&self) -> Result<Dialect, StoreError>;
 
     /// Run a query and return its rows.
     fn select<'a>(

@@ -200,30 +200,6 @@ fn an_unknown_surface_fails_install_and_registers_nothing() {
 }
 
 #[test]
-fn register_reads_the_section_and_boot_reports_its_error() {
-    let provider = provider();
-    let mut app_config = Config::default();
-    app_config.set(config(&["http", "sms"]));
-    let mut routing = Routing::default();
-    provider.register_routes(&app_config, &mut routing);
-    assert_eq!(format!("{routing:?}"), "Routing { files: 0, .. }");
-    let error = provider.boot_result().expect_err("boot fails");
-    assert!(
-        error.to_string().contains("unknown surface \"sms\""),
-        "{error}"
-    );
-}
-
-#[test]
-fn register_without_the_section_uses_the_defaults_and_boots() {
-    let provider = provider();
-    let mut routing = Routing::default();
-    provider.register_routes(&Config::default(), &mut routing);
-    assert_eq!(format!("{routing:?}"), "Routing { files: 1, .. }");
-    assert!(provider.boot_result().is_ok());
-}
-
-#[test]
 fn the_registry_still_builds_with_the_one_registration_path() {
     let registry = provider()
         .build(&CapabilitiesConfig::default().registry_config())

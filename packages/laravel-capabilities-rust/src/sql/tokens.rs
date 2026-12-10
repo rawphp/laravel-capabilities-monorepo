@@ -51,7 +51,7 @@ impl<U> SqlTokenResolver<U> {
     }
 
     async fn find(&self, token: &str) -> Result<Option<ResolvedToken<U>>, StoreError> {
-        let sql = self.db.dialect().placeholders(RESOLVE);
+        let sql = self.db.dialect()?.placeholders(RESOLVE);
         let rows = self
             .db
             .select(
@@ -227,7 +227,7 @@ impl<U> SqlTokens<U> {
         }
         let token = hex(&(self.random)().map_err(TokenError::Random)?);
         let hash = hash_token(&token);
-        let dialect = self.db.dialect();
+        let dialect = self.db.dialect()?;
         self.db
             .execute(
                 &dialect.placeholders(ISSUE),
@@ -262,7 +262,7 @@ impl<U> SqlTokens<U> {
 
     /// Delete the token row `id`.
     pub async fn revoke(&self, id: i64) -> Result<(), TokenError> {
-        let sql = self.db.dialect().placeholders(REVOKE);
+        let sql = self.db.dialect()?.placeholders(REVOKE);
         match self.db.execute(&sql, &[SqlValue::Int(id)]).await? {
             0 => Err(TokenError::NotFound(id)),
             _ => Ok(()),

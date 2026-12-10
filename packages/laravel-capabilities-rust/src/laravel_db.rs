@@ -1,10 +1,10 @@
 //! [`Db`] on Laravel for Rust's database layer.
 //!
 //! This is the crate's one coverage exclusion: it only forwards to `laravel::db`, which needs a
-//! live database. Every statement it runs and every row it decodes is built and read by the
-//! tested code in `sql/`.
+//! live database. Every statement it runs is built, every driver mapped to its dialect and
+//! every column value converted by the tested code in `sql/`.
 
-use laravel::db::{self, AssertSqlSafe, Connection, Driver};
+use laravel::db::{self, AssertSqlSafe, Connection};
 
 use crate::BoxFuture;
 use crate::error::StoreError;
@@ -43,15 +43,8 @@ impl LaravelDb {
 }
 
 impl Db for LaravelDb {
-    /// The connection's dialect. A connection that cannot be resolved reads as SQLite; the
-    /// statement that follows resolves it again and returns the error.
-    fn dialect(&self) -> Dialect {
-        match self.resolve().map(|connection| connection.driver()) {
-            Ok(Driver::MySql) => Dialect::MySql,
-            Ok(Driver::MariaDb) => Dialect::MariaDb,
-            Ok(Driver::Postgres) => Dialect::Postgres,
-            Ok(Driver::Sqlite) | Err(_) => Dialect::Sqlite,
-        }
+    fn dialect(&self) -> Result<Dialect, StoreError> {
+        Ok(self.resolve()?.driver().into())
     }
 
     fn select<'a>(
@@ -108,15 +101,11 @@ fn bind(query: db::Query<'static>, params: &[SqlValue]) -> db::Query<'static> {
 }
 
 fn decode(row: &db::Row, index: usize, column: Column) -> Result<SqlValue, StoreError> {
-    let value = match column {
-        Column::Int => row
-            .try_get::<Option<i64>>(index)
-            .map(|value| value.map(SqlValue::Int)),
-        Column::Text => row
-            .try_get::<Option<String>>(index)
-            .map(|value| value.map(SqlValue::Text)),
-    };
-    Ok(value.map_err(store_error)?.unwrap_or(SqlValue::Null))
+    match column {
+        Column::Int => row.try_get::<Option<i64>>(index).map(SqlValue::from),
+        Column::Text => row.try_get::<Option<String>>(index).map(SqlValue::from),
+    }
+    .map_err(store_error)
 }
 
 fn store_error(error: laravel::Error) -> StoreError {

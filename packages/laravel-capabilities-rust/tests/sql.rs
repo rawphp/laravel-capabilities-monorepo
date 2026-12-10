@@ -37,8 +37,9 @@ const INSERT_IGNORE_CLAIM: &str = "INSERT IGNORE INTO capability_idempotency (ac
 const TAKEOVER: &str = "UPDATE capability_idempotency SET status = 'processing', request_hash = ?, outcome = NULL, expires_at = NULL, created_at = ? WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ? AND status = 'completed' AND expires_at <= ?";
 const READ_ROW: &str = "SELECT status, request_hash, outcome FROM capability_idempotency WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ?";
 const COMPLETE: &str = "UPDATE capability_idempotency SET status = 'completed', request_hash = ?, outcome = ?, expires_at = ? WHERE actor_type = ? AND actor_id = ? AND capability = ? AND idempotency_key = ? AND status = 'processing'";
-const PRUNE: &str =
-    "DELETE FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ?";
+const PRUNE_BATCH_MYSQL: &str =
+    "DELETE FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ? LIMIT 1000";
+const PRUNE_BATCH: &str = "DELETE FROM capability_idempotency WHERE id IN (SELECT id FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ? LIMIT 1000) AND status = 'completed' AND expires_at <= ?";
 const RESOLVE: &str =
     "SELECT user_id, caller, expires_at FROM capability_tokens WHERE token_hash = ?";
 const ISSUE: &str = "INSERT INTO capability_tokens (user_id, name, caller, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)";
@@ -368,6 +369,70 @@ async fn an_identity_too_long_for_its_column_is_a_store_error_before_any_stateme
 }
 
 #[tokio::test]
+async fn an_identity_ending_in_a_space_is_a_store_error_before_any_statement() {
+    // MySQL's utf8mb4_bin pads with spaces when it compares, so "key-1 " would find "key-1".
+    let cases = [
+        IdempotencyIdentity::new("user ", "7", "ref-create", "key-1"),
+        IdempotencyIdentity::new("user", "7 ", "ref-create", "key-1"),
+        IdempotencyIdentity::new("user", "7", "ref-create ", "key-1"),
+        IdempotencyIdentity::new("user", "7", "ref-create", "key-1 "),
+    ];
+    for identity in cases {
+        for dialect in ALL {
+            let (db, store, _) = sql_store(dialect);
+            let error = store.claim(&identity, HASH).await.unwrap_err();
+            assert!(error.to_string().contains("ends in a space"), "{error}");
+            let outcome = StoredOutcome::Success(json!(1));
+            let error = store
+                .complete(&identity, HASH, &outcome, Duration::from_secs(60))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("ends in a space"), "{error}");
+            assert!(db.sent().is_empty(), "{dialect:?}");
+        }
+    }
+    // A space anywhere else, and a trailing tab, which no collation pads, are kept.
+    for key in [" key-1", "key 1", "key-1\t"] {
+        let (db, store, _) = sql_store(Dialect::MySql);
+        db.reply([Reply::Affected(1)]);
+        let identity = IdempotencyIdentity::new("user", "7", "ref-create", key);
+        assert_eq!(
+            store.claim(&identity, HASH).await.unwrap(),
+            Claim::Claimed,
+            "{key:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_connection_is_a_store_error_before_any_statement() {
+    let (db, store, _) = sql_store(Dialect::MySql);
+    db.unreachable();
+    assert_eq!(
+        store
+            .claim(&identity(), HASH)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "no connection"
+    );
+    let outcome = StoredOutcome::Success(json!(1));
+    assert_eq!(
+        store
+            .complete(&identity(), HASH, &outcome, Duration::from_secs(60))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "no connection"
+    );
+    assert_eq!(
+        store.prune().await.unwrap_err().to_string(),
+        "no connection"
+    );
+    assert!(db.sent().is_empty());
+}
+
+#[tokio::test]
 async fn a_failed_claim_statement_is_a_store_error() {
     for dialect in ALL {
         let (db, store, _) = sql_store(dialect);
@@ -461,6 +526,15 @@ async fn a_huge_ttl_saturates_instead_of_overflowing() {
     assert_eq!(db.sent()[0].params[2], int(i64::MAX));
 }
 
+/// One prune batch as `dialect` receives it.
+fn prune_batch(dialect: Dialect, now: i64) -> Sent {
+    if is_mysql(dialect) {
+        execute(PRUNE_BATCH_MYSQL.to_string(), vec![int(now)])
+    } else {
+        execute(on(dialect, PRUNE_BATCH), vec![int(now), int(now)])
+    }
+}
+
 #[tokio::test]
 async fn prune_deletes_only_expired_completed_rows() {
     for dialect in ALL {
@@ -469,11 +543,7 @@ async fn prune_deletes_only_expired_completed_rows() {
         db.reply([Reply::Affected(4)]);
         assert_eq!(store.prune().await.unwrap(), 4, "{dialect:?}");
         let sent = db.sent();
-        assert_eq!(
-            sent,
-            vec![execute(on(dialect, PRUNE), vec![int(NOW + 60)])],
-            "{dialect:?}"
-        );
+        assert_eq!(sent, vec![prune_batch(dialect, NOW + 60)], "{dialect:?}");
         // A processing row has no expiry and is never matched.
         assert!(sent[0].sql.contains("status = 'completed'"));
         assert!(!sent[0].sql.contains("processing"));
@@ -481,6 +551,33 @@ async fn prune_deletes_only_expired_completed_rows() {
     let (db, store, _) = sql_store(Dialect::MySql);
     db.reply([Reply::Fail("read only")]);
     assert_eq!(store.prune().await.unwrap_err().to_string(), "read only");
+}
+
+#[tokio::test]
+async fn prune_deletes_in_batches_of_a_thousand_until_one_comes_back_short() {
+    for dialect in ALL {
+        let (db, store, _) = sql_store(dialect);
+        db.reply([
+            Reply::Affected(1000),
+            Reply::Affected(1000),
+            Reply::Affected(999),
+        ]);
+        assert_eq!(store.prune().await.unwrap(), 2999, "{dialect:?}");
+        assert_eq!(db.sent(), vec![prune_batch(dialect, NOW); 3], "{dialect:?}");
+        assert_eq!(db.pending(), 0);
+    }
+    // A full last batch takes one more, empty, batch to finish.
+    let (db, store, _) = sql_store(Dialect::Postgres);
+    db.reply([Reply::Affected(1000), Reply::Affected(0)]);
+    assert_eq!(store.prune().await.unwrap(), 1000);
+    assert_eq!(db.sent().len(), 2);
+    // A failed batch stops the prune with its error.
+    let (db, store, _) = sql_store(Dialect::MySql);
+    db.reply([Reply::Affected(1000), Reply::Fail("lock wait timeout")]);
+    assert_eq!(
+        store.prune().await.unwrap_err().to_string(),
+        "lock wait timeout"
+    );
 }
 
 #[tokio::test]
@@ -1069,4 +1166,42 @@ fn token_errors_say_what_was_wrong() {
     for (error, needle) in cases {
         assert!(error.to_string().contains(needle), "{error}");
     }
+}
+
+#[tokio::test]
+async fn the_token_store_on_an_unreachable_connection_is_an_error_before_any_statement() {
+    let (db, _, tokens) = sql_tokens(Dialect::MySql, &[42]);
+    db.unreachable();
+    assert!(tokens.issue("42", "deploy", "cli", None).await.is_err());
+    assert!(tokens.revoke(5).await.is_err());
+    let resolver = SqlTokenResolver::new(db.clone(), FakeUsers::with(&[42]));
+    assert_eq!(
+        resolver.resolve("t").await.err().unwrap().to_string(),
+        "no connection"
+    );
+    assert!(db.sent().is_empty());
+}
+
+// ---------------------------------------------------------------- driver and column mapping
+
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+#[test]
+fn each_laravel_driver_maps_to_its_own_dialect() {
+    use laravel::db::Driver;
+    for (driver, dialect) in [
+        (Driver::MySql, Dialect::MySql),
+        (Driver::MariaDb, Dialect::MariaDb),
+        (Driver::Postgres, Dialect::Postgres),
+        (Driver::Sqlite, Dialect::Sqlite),
+    ] {
+        assert_eq!(Dialect::from(driver), dialect, "{driver:?}");
+    }
+}
+
+#[test]
+fn a_null_column_decodes_to_null_and_a_value_to_its_type() {
+    assert_eq!(SqlValue::from(None::<i64>), SqlValue::Null);
+    assert_eq!(SqlValue::from(Some(7_i64)), int(7));
+    assert_eq!(SqlValue::from(None::<String>), SqlValue::Null);
+    assert_eq!(SqlValue::from(Some("x".to_string())), text("x"));
 }

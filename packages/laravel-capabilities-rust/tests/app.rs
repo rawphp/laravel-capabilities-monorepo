@@ -522,7 +522,7 @@ async fn capabilities_prune_deletes_expired_completed_rows_and_says_how_many() {
     let sent = db.sent();
     assert_eq!(
         sent[0].sql,
-        "DELETE FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ?"
+        "DELETE FROM capability_idempotency WHERE id IN (SELECT id FROM capability_idempotency WHERE status = 'completed' AND expires_at <= ? LIMIT 1000) AND status = 'completed' AND expires_at <= ?"
     );
     app.command("capabilities:prune")
         .await
