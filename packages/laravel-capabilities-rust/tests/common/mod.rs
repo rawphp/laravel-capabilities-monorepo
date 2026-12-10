@@ -2,6 +2,8 @@
 //! an in-memory harness, and the wire matcher from `contract/wire/v1/README.md`.
 #![allow(dead_code)]
 
+pub mod fake_db;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
