@@ -257,10 +257,11 @@ impl<U: Actor> RouteHandler<U> {
     /// is `validation_failed`, as in PHP.
     pub async fn serve(self, request: RawRequest) -> Response {
         let (parts, body) = request.into_parts();
-        let unread = Request::from_http(HttpRequest::from_parts(parts.clone(), Body::empty()));
         if !self.invoke {
+            let unread = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
             return from_api_response(self.api.handle(without_body(&unread, self.segments)).await);
         }
+        let unread = Request::from_http(HttpRequest::from_parts(parts.clone(), Body::empty()));
         let probe = self.probe(&unread).await;
         if probe.status != 200 {
             return from_api_response(probe);
