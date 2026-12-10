@@ -22,6 +22,7 @@ mod in_memory;
 mod provider;
 mod registry;
 mod schema;
+pub mod sql;
 mod surface;
 
 pub use api::{API_VERSION, Api, ApiRequest, ApiResponse};

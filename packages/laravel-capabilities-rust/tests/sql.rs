@@ -67,7 +67,7 @@ fn is_mysql(dialect: Dialect) -> bool {
     matches!(dialect, Dialect::MySql | Dialect::MariaDb)
 }
 
-fn store(dialect: Dialect) -> (Arc<FakeDb>, SqlIdempotencyStore, TestClock) {
+fn sql_store(dialect: Dialect) -> (Arc<FakeDb>, SqlIdempotencyStore, TestClock) {
     let db = FakeDb::new(dialect);
     let clock = TestClock::default();
     let store = SqlIdempotencyStore::new(db.clone()).with_clock(clock.source());
@@ -130,7 +130,7 @@ fn select(sql: String, params: Vec<SqlValue>, columns: Vec<Column>) -> Sent {
 
 #[tokio::test]
 async fn postgres_claims_in_one_upsert_with_numbered_placeholders() {
-    let (db, store, _) = store(Dialect::Postgres);
+    let (db, store, _) = sql_store(Dialect::Postgres);
     db.reply([Reply::Affected(1)]);
     let claim = store.claim(&identity(), HASH).await.unwrap();
     assert_eq!(claim, Claim::Claimed);
@@ -146,7 +146,7 @@ async fn postgres_claims_in_one_upsert_with_numbered_placeholders() {
 
 #[tokio::test]
 async fn sqlite_claims_in_one_upsert() {
-    let (db, store, _) = store(Dialect::Sqlite);
+    let (db, store, _) = sql_store(Dialect::Sqlite);
     db.reply([Reply::Affected(1)]);
     assert_eq!(
         store.claim(&identity(), HASH).await.unwrap(),
@@ -164,7 +164,7 @@ async fn sqlite_claims_in_one_upsert() {
 #[tokio::test]
 async fn mysql_8_and_mariadb_claim_a_new_key_with_one_insert_ignore() {
     for dialect in [Dialect::MySql, Dialect::MariaDb] {
-        let (db, store, _) = store(dialect);
+        let (db, store, _) = sql_store(dialect);
         db.reply([Reply::Affected(1)]);
         assert_eq!(
             store.claim(&identity(), HASH).await.unwrap(),
@@ -185,7 +185,7 @@ async fn mysql_8_and_mariadb_claim_a_new_key_with_one_insert_ignore() {
 #[tokio::test]
 async fn mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_update() {
     for dialect in [Dialect::MySql, Dialect::MariaDb] {
-        let (db, store, _) = store(dialect);
+        let (db, store, _) = sql_store(dialect);
         db.reply([Reply::Affected(0), Reply::Affected(1)]);
         assert_eq!(
             store.claim(&identity(), HASH).await.unwrap(),
@@ -204,24 +204,42 @@ async fn mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_u
 }
 
 #[tokio::test]
-async fn postgres_and_sqlite_take_over_only_an_expired_completed_row() {
-    // The upsert's `DO UPDATE ... WHERE` is the takeover: one affected row is a claim.
-    for dialect in [Dialect::Postgres, Dialect::Sqlite] {
-        let sql = on(dialect, UPSERT_CLAIM);
-        assert!(
-            sql.ends_with(&on(
-                dialect,
-                "WHERE capability_idempotency.status = 'completed' AND capability_idempotency.expires_at <= ?"
-            )),
-            "{sql}"
+async fn postgres_and_sqlite_take_over_only_an_expired_completed_row_in_the_same_upsert() {
+    // The upsert's `DO UPDATE ... WHERE` is the takeover: it rewrites a completed row whose
+    // expiry is at or before the claim's now, and leaves a processing row alone.
+    for (dialect, guard) in [
+        (
+            Dialect::Postgres,
+            "WHERE capability_idempotency.status = 'completed' AND capability_idempotency.expires_at <= $7",
+        ),
+        (
+            Dialect::Sqlite,
+            "WHERE capability_idempotency.status = 'completed' AND capability_idempotency.expires_at <= ?",
+        ),
+    ] {
+        let (db, store, clock) = sql_store(dialect);
+        clock.advance(Duration::from_secs(90));
+        db.reply([Reply::Affected(1)]);
+        assert_eq!(
+            store.claim(&identity(), HASH).await.unwrap(),
+            Claim::Claimed
         );
+        let sent = db.sent();
+        assert_eq!(
+            sent.len(),
+            1,
+            "{dialect:?}: one statement claims or takes over"
+        );
+        assert!(sent[0].sql.ends_with(guard), "{}", sent[0].sql);
+        assert!(sent[0].sql.contains("SET status = 'processing'"));
+        assert_eq!(sent[0].params[6], int(NOW + 90));
     }
 }
 
 #[tokio::test]
 async fn a_lost_claim_reads_a_processing_row() {
     for dialect in ALL {
-        let (db, store, _) = store(dialect);
+        let (db, store, _) = sql_store(dialect);
         db.reply(losing(
             dialect,
             vec![text("processing"), text(HASH), SqlValue::Null],
@@ -251,7 +269,7 @@ async fn a_lost_claim_reads_a_completed_row_with_its_hash_and_outcome() {
     let failure = StoredOutcome::Failure(Failure::new(ErrorCode::DomainError, "No stock."));
     for dialect in ALL {
         for outcome in [&success, &failure] {
-            let (db, store, _) = store(dialect);
+            let (db, store, _) = sql_store(dialect);
             db.reply(losing(
                 dialect,
                 vec![
@@ -274,7 +292,7 @@ async fn a_lost_claim_reads_a_completed_row_with_its_hash_and_outcome() {
 
 #[tokio::test]
 async fn a_row_that_vanishes_between_the_claim_and_the_read_is_claimed_again() {
-    let (db, store, _) = store(Dialect::Postgres);
+    let (db, store, _) = sql_store(Dialect::Postgres);
     db.reply([Reply::Affected(0), Reply::Rows(vec![]), Reply::Affected(1)]);
     assert_eq!(
         store.claim(&identity(), HASH).await.unwrap(),
@@ -285,7 +303,7 @@ async fn a_row_that_vanishes_between_the_claim_and_the_read_is_claimed_again() {
 
 #[tokio::test]
 async fn a_row_that_keeps_vanishing_is_a_store_error_after_three_attempts() {
-    let (db, store, _) = store(Dialect::MySql);
+    let (db, store, _) = sql_store(Dialect::MySql);
     for _ in 0..3 {
         db.reply([Reply::Affected(0), Reply::Affected(0), Reply::Rows(vec![])]);
     }
@@ -306,12 +324,13 @@ async fn a_malformed_row_is_a_store_error() {
             text(HASH),
             text("{\"outcome\":\"maybe\"}"),
         ],
+        vec![text("completed"), text(HASH), int(3)],
         vec![int(1), text(HASH), SqlValue::Null],
         vec![text("processing"), SqlValue::Null, SqlValue::Null],
         vec![text("processing")],
     ];
     for row in rows {
-        let (db, store, _) = store(Dialect::Sqlite);
+        let (db, store, _) = sql_store(Dialect::Sqlite);
         db.reply(losing(Dialect::Sqlite, row.clone()));
         assert!(
             store.claim(&identity(), HASH).await.is_err(),
@@ -329,7 +348,7 @@ async fn an_identity_too_long_for_its_column_is_a_store_error_before_any_stateme
         IdempotencyIdentity::new("user", "7", "ref-create", "k".repeat(129)),
     ];
     for identity in cases {
-        let (db, store, _) = store(Dialect::MySql);
+        let (db, store, _) = sql_store(Dialect::MySql);
         let error = store.claim(&identity, HASH).await.unwrap_err();
         assert!(error.to_string().contains("too long"), "{error}");
         let outcome = StoredOutcome::Success(json!(1));
@@ -342,7 +361,7 @@ async fn an_identity_too_long_for_its_column_is_a_store_error_before_any_stateme
         assert!(db.sent().is_empty());
     }
     // Lengths are counted in characters, as the columns count them.
-    let (db, store, _) = store(Dialect::MySql);
+    let (db, store, _) = sql_store(Dialect::MySql);
     db.reply([Reply::Affected(1)]);
     let wide = IdempotencyIdentity::new("user", "é".repeat(128), "ref-create", "key-1");
     assert_eq!(store.claim(&wide, HASH).await.unwrap(), Claim::Claimed);
@@ -351,15 +370,15 @@ async fn an_identity_too_long_for_its_column_is_a_store_error_before_any_stateme
 #[tokio::test]
 async fn a_failed_claim_statement_is_a_store_error() {
     for dialect in ALL {
-        let (db, store, _) = store(dialect);
+        let (db, store, _) = sql_store(dialect);
         db.reply([Reply::Fail("deadlock")]);
         let error = store.claim(&identity(), HASH).await.unwrap_err();
         assert_eq!(error.to_string(), "deadlock");
     }
-    let (db, store, _) = store(Dialect::MySql);
+    let (db, store, _) = sql_store(Dialect::MySql);
     db.reply([Reply::Affected(0), Reply::Fail("lock wait timeout")]);
     assert!(store.claim(&identity(), HASH).await.is_err());
-    let (db, store, _) = store(Dialect::Postgres);
+    let (db, store, _) = sql_store(Dialect::Postgres);
     db.reply([Reply::Affected(0), Reply::Fail("gone")]);
     assert!(store.claim(&identity(), HASH).await.is_err());
 }
@@ -380,7 +399,7 @@ async fn complete_stores_the_outcome_with_its_expiry_on_the_processing_row() {
     ];
     for dialect in ALL {
         for (outcome, stored) in &outcomes {
-            let (db, store, _) = store(dialect);
+            let (db, store, _) = sql_store(dialect);
             db.reply([Reply::Affected(1)]);
             store
                 .complete(&identity(), HASH, outcome, Duration::from_secs(24 * 3600))
@@ -399,7 +418,7 @@ async fn complete_stores_the_outcome_with_its_expiry_on_the_processing_row() {
 
 #[tokio::test]
 async fn complete_on_a_row_that_is_not_processing_is_a_store_error() {
-    let (db, store, _) = store(Dialect::Postgres);
+    let (db, store, _) = sql_store(Dialect::Postgres);
     db.reply([Reply::Affected(0)]);
     let error = store
         .complete(
@@ -412,7 +431,7 @@ async fn complete_on_a_row_that_is_not_processing_is_a_store_error() {
         .unwrap_err();
     assert!(error.to_string().contains("not processing"), "{error}");
 
-    let (db, store, _) = store(Dialect::Postgres);
+    let (db, store, _) = sql_store(Dialect::Postgres);
     db.reply([Reply::Fail("disk full")]);
     let error = store
         .complete(
@@ -428,7 +447,7 @@ async fn complete_on_a_row_that_is_not_processing_is_a_store_error() {
 
 #[tokio::test]
 async fn a_huge_ttl_saturates_instead_of_overflowing() {
-    let (db, store, _) = store(Dialect::Sqlite);
+    let (db, store, _) = sql_store(Dialect::Sqlite);
     db.reply([Reply::Affected(1)]);
     store
         .complete(
@@ -445,7 +464,7 @@ async fn a_huge_ttl_saturates_instead_of_overflowing() {
 #[tokio::test]
 async fn prune_deletes_only_expired_completed_rows() {
     for dialect in ALL {
-        let (db, store, clock) = store(dialect);
+        let (db, store, clock) = sql_store(dialect);
         clock.advance(Duration::from_secs(60));
         db.reply([Reply::Affected(4)]);
         assert_eq!(store.prune().await.unwrap(), 4, "{dialect:?}");
@@ -459,7 +478,7 @@ async fn prune_deletes_only_expired_completed_rows() {
         assert!(sent[0].sql.contains("status = 'completed'"));
         assert!(!sent[0].sql.contains("processing"));
     }
-    let (db, store, _) = store(Dialect::MySql);
+    let (db, store, _) = sql_store(Dialect::MySql);
     db.reply([Reply::Fail("read only")]);
     assert_eq!(store.prune().await.unwrap_err().to_string(), "read only");
 }
@@ -478,8 +497,8 @@ async fn the_store_runs_on_the_system_clock_by_default() {
 
 // ---------------------------------------------------------------- through the bus
 
-fn bus(dialect: Dialect) -> (Arc<FakeDb>, CapabilityBus<User>, Arc<Probe>, TestClock) {
-    let (db, store, clock) = store(dialect);
+fn sql_bus(dialect: Dialect) -> (Arc<FakeDb>, CapabilityBus<User>, Arc<Probe>, TestClock) {
+    let (db, store, clock) = sql_store(dialect);
     let probe = Arc::new(Probe::default());
     let registry = reference_builder(&probe)
         .build(&reference_config())
@@ -515,7 +534,7 @@ async fn first_run(db: &FakeDb, bus: &CapabilityBus<User>) -> String {
 #[tokio::test]
 async fn the_bus_claims_runs_and_completes_once_through_sql() {
     for dialect in ALL {
-        let (db, bus, probe, _) = bus(dialect);
+        let (db, bus, probe, _) = sql_bus(dialect);
         let hash = first_run(&db, &bus).await;
         assert_eq!(probe.runs("ref-create"), 1);
         let sent = db.sent();
@@ -544,7 +563,7 @@ async fn the_bus_claims_runs_and_completes_once_through_sql() {
 #[tokio::test]
 async fn the_bus_replays_a_completed_row_with_the_same_hash_without_running() {
     for dialect in ALL {
-        let (db, bus, probe, _) = bus(dialect);
+        let (db, bus, probe, _) = sql_bus(dialect);
         let hash = first_run(&db, &bus).await;
         db.reply(losing(
             dialect,
@@ -574,7 +593,7 @@ async fn the_bus_replays_a_completed_row_with_the_same_hash_without_running() {
 #[tokio::test]
 async fn the_bus_answers_conflict_for_a_completed_row_with_another_hash() {
     for dialect in ALL {
-        let (db, bus, probe, _) = bus(dialect);
+        let (db, bus, probe, _) = sql_bus(dialect);
         db.reply(losing(
             dialect,
             vec![
@@ -602,7 +621,7 @@ async fn the_bus_answers_conflict_for_a_completed_row_with_another_hash() {
 #[tokio::test]
 async fn a_processing_row_past_its_ttl_is_never_replaced_and_run_is_never_reached() {
     for dialect in ALL {
-        let (db, bus, probe, clock) = bus(dialect);
+        let (db, bus, probe, clock) = sql_bus(dialect);
         // The row was claimed a day and an hour ago and never completed.
         clock.advance(Duration::from_secs(25 * 3600));
         db.reply(losing(
@@ -642,7 +661,7 @@ async fn a_processing_row_past_its_ttl_is_never_replaced_and_run_is_never_reache
 
 #[tokio::test]
 async fn a_store_error_on_the_claim_is_internal_and_never_runs() {
-    let (db, bus, probe, _) = bus(Dialect::Postgres);
+    let (db, bus, probe, _) = sql_bus(Dialect::Postgres);
     db.reply([Reply::Fail("connection refused")]);
     let failure = bus
         .invoke_value(
@@ -661,7 +680,7 @@ async fn a_store_error_on_the_claim_is_internal_and_never_runs() {
 
 #[tokio::test]
 async fn a_mutating_call_without_a_key_sends_no_statement() {
-    let (db, bus, probe, _) = bus(Dialect::MySql);
+    let (db, bus, probe, _) = sql_bus(Dialect::MySql);
     bus.invoke_value("ref-create", user(7), Caller::Cli, create_body(), None)
         .await
         .unwrap();
@@ -671,7 +690,7 @@ async fn a_mutating_call_without_a_key_sends_no_statement() {
 
 // ---------------------------------------------------------------- token resolver
 
-fn resolver(
+fn sql_resolver(
     dialect: Dialect,
     users: &[i64],
 ) -> (
@@ -699,7 +718,7 @@ fn token_row(user_id: &str, caller: &str, expires: Option<i64>) -> Vec<SqlValue>
 async fn a_token_resolves_by_its_hash_to_its_user_and_caller() {
     for dialect in ALL {
         for (caller, expected) in [("cli", Caller::Cli), ("http", Caller::Http)] {
-            let (db, users, resolver, _) = resolver(dialect, &[7]);
+            let (db, users, resolver, _) = sql_resolver(dialect, &[7]);
             db.reply([Reply::Rows(vec![token_row("7", caller, None)])]);
             let (found, resolved_caller) = resolver.resolve("plain-token").await.unwrap().unwrap();
             assert_eq!(found.id, 7);
@@ -720,7 +739,7 @@ async fn a_token_resolves_by_its_hash_to_its_user_and_caller() {
 
 #[tokio::test]
 async fn an_unknown_token_resolves_to_none() {
-    let (db, users, resolver, _) = resolver(Dialect::Postgres, &[7]);
+    let (db, users, resolver, _) = sql_resolver(Dialect::Postgres, &[7]);
     db.reply([Reply::Rows(vec![])]);
     assert!(resolver.resolve("nope").await.unwrap().is_none());
     assert!(users.lookups().is_empty());
@@ -728,7 +747,7 @@ async fn an_unknown_token_resolves_to_none() {
 
 #[tokio::test]
 async fn a_token_expires_at_its_expiry() {
-    let (db, users, resolver, _) = resolver(Dialect::MySql, &[7]);
+    let (db, users, resolver, _) = sql_resolver(Dialect::MySql, &[7]);
     db.reply([
         Reply::Rows(vec![token_row("7", "cli", Some(NOW))]),
         Reply::Rows(vec![token_row("7", "cli", Some(NOW - 1))]),
@@ -743,7 +762,7 @@ async fn a_token_expires_at_its_expiry() {
 #[tokio::test]
 async fn a_row_with_an_unknown_caller_resolves_to_none() {
     for caller in ["artisan", "agent", "mcp", "job", "", "CLI"] {
-        let (db, users, resolver, _) = resolver(Dialect::Sqlite, &[7]);
+        let (db, users, resolver, _) = sql_resolver(Dialect::Sqlite, &[7]);
         db.reply([Reply::Rows(vec![token_row("7", caller, None)])]);
         assert!(resolver.resolve("t").await.unwrap().is_none(), "{caller}");
         assert!(users.lookups().is_empty());
@@ -752,7 +771,7 @@ async fn a_row_with_an_unknown_caller_resolves_to_none() {
 
 #[tokio::test]
 async fn a_token_whose_user_is_missing_resolves_to_none() {
-    let (db, users, resolver, _) = resolver(Dialect::Postgres, &[7]);
+    let (db, users, resolver, _) = sql_resolver(Dialect::Postgres, &[7]);
     db.reply([Reply::Rows(vec![token_row("8", "cli", None)])]);
     assert!(resolver.resolve("t").await.unwrap().is_none());
     assert_eq!(users.lookups(), vec!["8".to_string()]);
@@ -767,17 +786,17 @@ async fn a_malformed_token_row_or_a_failed_lookup_is_a_store_error() {
         vec![text("7"), text("cli")],
     ];
     for row in rows {
-        let (db, _, resolver, _) = resolver(Dialect::Postgres, &[7]);
+        let (db, _, resolver, _) = sql_resolver(Dialect::Postgres, &[7]);
         db.reply([Reply::Rows(vec![row.clone()])]);
         assert!(resolver.resolve("t").await.is_err(), "{row:?}");
     }
-    let (db, _, resolver, _) = resolver(Dialect::Postgres, &[7]);
+    let (db, _, resolver, _) = sql_resolver(Dialect::Postgres, &[7]);
     db.reply([Reply::Fail("timeout")]);
     assert_eq!(
         resolver.resolve("t").await.err().unwrap().to_string(),
         "timeout"
     );
-    let (db, users, resolver, _) = resolver(Dialect::Postgres, &[7]);
+    let (db, users, resolver, _) = sql_resolver(Dialect::Postgres, &[7]);
     users.fail();
     db.reply([Reply::Rows(vec![token_row("7", "cli", None)])]);
     assert!(resolver.resolve("t").await.is_err());
@@ -797,7 +816,7 @@ async fn the_resolver_runs_on_the_system_clock_by_default() {
 
 // ---------------------------------------------------------------- token admin (RS-013)
 
-fn tokens(dialect: Dialect, users: &[i64]) -> (Arc<FakeDb>, Arc<FakeUsers>, SqlTokens<User>) {
+fn sql_tokens(dialect: Dialect, users: &[i64]) -> (Arc<FakeDb>, Arc<FakeUsers>, SqlTokens<User>) {
     let db = FakeDb::new(dialect);
     let users = FakeUsers::with(users);
     let clock = TestClock::default();
@@ -810,7 +829,7 @@ fn tokens(dialect: Dialect, users: &[i64]) -> (Arc<FakeDb>, Arc<FakeUsers>, SqlT
 #[tokio::test]
 async fn issue_stores_only_the_hash_and_returns_the_token_once() {
     for dialect in ALL {
-        let (db, users, tokens) = tokens(dialect, &[42]);
+        let (db, users, tokens) = sql_tokens(dialect, &[42]);
         db.reply([Reply::Affected(1), Reply::Rows(vec![vec![int(5)]])]);
         let issued = tokens.issue("42", "deploy", "cli", None).await.unwrap();
         let token = "ab".repeat(32);
@@ -848,7 +867,7 @@ async fn issue_stores_only_the_hash_and_returns_the_token_once() {
 
 #[tokio::test]
 async fn issue_stores_the_expiry_and_the_http_caller() {
-    let (db, _, tokens) = tokens(Dialect::Postgres, &[42]);
+    let (db, _, tokens) = sql_tokens(Dialect::Postgres, &[42]);
     db.reply([Reply::Affected(1), Reply::Rows(vec![vec![int(6)]])]);
     let issued = tokens
         .issue("42", "browser", "http", Some("90d"))
@@ -886,7 +905,7 @@ async fn the_default_token_is_32_os_random_bytes_as_lowercase_hex() {
 #[tokio::test]
 async fn issue_rejects_any_caller_but_cli_and_http_before_any_statement() {
     for caller in ["artisan", "agent", "mcp", "job", "", "CLI", "messaging"] {
-        let (db, users, tokens) = tokens(Dialect::MySql, &[42]);
+        let (db, users, tokens) = sql_tokens(Dialect::MySql, &[42]);
         let error = tokens.issue("42", "n", caller, None).await.unwrap_err();
         assert_eq!(error, TokenError::InvalidCaller(caller.to_string()));
         assert!(error.to_string().contains("cli or http"), "{error}");
@@ -897,7 +916,7 @@ async fn issue_rejects_any_caller_but_cli_and_http_before_any_statement() {
 
 #[tokio::test]
 async fn issue_rejects_a_bad_name_user_or_expiry_before_any_statement() {
-    let (db, _, tokens) = tokens(Dialect::MySql, &[42]);
+    let (db, _, tokens) = sql_tokens(Dialect::MySql, &[42]);
     assert_eq!(
         tokens.issue("42", "", "cli", None).await.unwrap_err(),
         TokenError::InvalidName
@@ -927,12 +946,20 @@ async fn issue_rejects_a_bad_name_user_or_expiry_before_any_statement() {
             .unwrap_err(),
         TokenError::InvalidExpiry("soon".to_string())
     );
+    // An expiry past the end of time is refused too.
+    assert_eq!(
+        tokens
+            .issue("42", "n", "cli", Some("106751991167300d"))
+            .await
+            .unwrap_err(),
+        TokenError::InvalidExpiry("106751991167300d".to_string())
+    );
     assert!(db.sent().is_empty());
 }
 
 #[tokio::test]
 async fn issue_reports_store_and_random_failures() {
-    let (db, users, tokens) = tokens(Dialect::Postgres, &[42]);
+    let (db, users, tokens) = sql_tokens(Dialect::Postgres, &[42]);
     db.reply([Reply::Fail("duplicate key")]);
     assert_eq!(
         tokens.issue("42", "n", "cli", None).await.unwrap_err(),
@@ -944,6 +971,11 @@ async fn issue_reports_store_and_random_failures() {
         TokenError::Store(_)
     ));
     db.reply([Reply::Affected(1), Reply::Rows(vec![vec![text("5")]])]);
+    assert!(matches!(
+        tokens.issue("42", "n", "cli", None).await.unwrap_err(),
+        TokenError::Store(_)
+    ));
+    db.reply([Reply::Affected(1), Reply::Rows(vec![vec![SqlValue::Null]])]);
     assert!(matches!(
         tokens.issue("42", "n", "cli", None).await.unwrap_err(),
         TokenError::Store(_)
@@ -965,12 +997,12 @@ async fn issue_reports_store_and_random_failures() {
 #[tokio::test]
 async fn revoke_deletes_the_row_by_id() {
     for dialect in ALL {
-        let (db, _, tokens) = tokens(dialect, &[]);
+        let (db, _, tokens) = sql_tokens(dialect, &[]);
         db.reply([Reply::Affected(1)]);
         tokens.revoke(5).await.unwrap();
         assert_eq!(db.sent(), vec![execute(on(dialect, REVOKE), vec![int(5)])]);
     }
-    let (db, _, tokens) = tokens(Dialect::Sqlite, &[]);
+    let (db, _, tokens) = sql_tokens(Dialect::Sqlite, &[]);
     db.reply([Reply::Affected(0), Reply::Fail("locked")]);
     assert_eq!(tokens.revoke(9).await.unwrap_err(), TokenError::NotFound(9));
     assert!(matches!(
