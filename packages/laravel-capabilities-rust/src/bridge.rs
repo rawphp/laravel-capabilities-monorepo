@@ -280,10 +280,11 @@ impl<U: Actor> RouteHandler<U> {
         };
         let mut loaded = Request::from_http(HttpRequest::from_parts(parts, body));
         let request = match loaded.load_input().await {
-            Ok(()) if request_body(&loaded) != RequestBody::Malformed => {
-                to_api_request(&loaded, self.segments)
-            }
-            Ok(()) => bodiless.with_malformed_body(),
+            Ok(()) => match request_body(&loaded) {
+                RequestBody::Json(body) => bodiless.with_body(body),
+                RequestBody::None => bodiless,
+                RequestBody::Malformed => bodiless.with_malformed_body(),
+            },
             Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
                 bodiless.with_malformed_body()
             }

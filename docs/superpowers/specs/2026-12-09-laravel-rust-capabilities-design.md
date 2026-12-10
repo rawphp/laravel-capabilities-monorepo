@@ -357,7 +357,7 @@ The crate ships `skills/laravel-capabilities/SKILL.md`. The install guide says t
 
 ## Testing
 
-The monorepo policy applies to the crate as written: unit tests only, no database, no booted app, at least 95% line coverage.
+The monorepo policy applies to the crate as written: unit tests only, no database, no booted app, at least 95% line coverage. The one exception, which `AGENTS.md` names, is `tests/app.rs`: it boots an in-process `laravel::Application` through `laravel::testing` (no server, network or SQL) to run the provider's `register`/`boot` hooks and its compiled routes, which laravel-rust exposes no other way.
 
 | What | How |
 |---|---|
