@@ -28,3 +28,8 @@ http = "1"
 http-body = "1"
 tokio = { version = "1", features = ["rt", "macros"] }
 trybuild = "1"
+
+[features]
+mysql = ["laravel-rust/database-mysql"]
+postgres = ["laravel-rust/database-postgres"]
+sqlite = ["laravel-rust/database-sqlite"]
