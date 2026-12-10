@@ -903,3 +903,140 @@ async fn the_mount_keeps_idempotency_rows_in_the_apps_store() {
     assert_eq!(replays, [json!(false), json!(true)]);
     assert_eq!(probe.runs("ref-create"), 1);
 }
+
+#[tokio::test]
+async fn a_form_body_is_the_input_as_in_php() {
+    let request = loaded(
+        "POST",
+        "/api/capabilities/ref-echo",
+        &[("content-type", "application/x-www-form-urlencoded")],
+        "message=from+form",
+    )
+    .await;
+    assert_eq!(
+        bridge::request_body(&request),
+        RequestBody::Json(json!({ "message": "from form" }))
+    );
+
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let (status, body) = app
+        .raw(
+            "/api/capabilities/ref-echo",
+            "application/x-www-form-urlencoded",
+            Some(&token),
+            "message=from+form",
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["message"], "from form");
+    assert_eq!(app.probe.runs("ref-echo"), 1);
+}
+
+const MULTIPART: &str = "multipart/form-data; boundary=XyZ";
+
+#[tokio::test]
+async fn a_multipart_body_is_the_input_as_in_php() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let body = "--XyZ\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\nfrom multipart\r\n--XyZ--\r\n";
+    let (status, body) = app
+        .raw("/api/capabilities/ref-echo", MULTIPART, Some(&token), body)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["message"], "from multipart");
+    assert_eq!(app.probe.runs("ref-echo"), 1);
+}
+
+#[tokio::test]
+async fn a_broken_multipart_body_is_the_frameworks_400_not_malformed_json() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let (status, body) = app
+        .raw(
+            "/api/capabilities/ref-echo",
+            MULTIPART,
+            Some(&token),
+            "--XyZ\r\nno headers and no end",
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_ne!(body["error"]["message"], "Malformed JSON body.", "{body}");
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_malformed_body_under_a_custom_prefix_is_checked_for_its_token_then_validation_failed() {
+    let probe = Arc::new(Probe::default());
+    let tokens = Arc::new(InMemoryTokenResolver::<User>::new());
+    let mount = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(probe.clone()))
+        .tokens(tokens.clone())
+        .mount(&CapabilitiesConfig {
+            prefix: "/ops/caps/".to_string(),
+            ..CapabilitiesConfig::default()
+        })
+        .expect("mounts");
+    let uri = "/api/ops/caps/ref-echo";
+    let json = ("content-type", "application/json");
+    let request_id = ("x-request-id", "req-9");
+
+    assert_unauthenticated(serve(&mount, "POST", uri, &[json, request_id], b"{bad".to_vec()).await);
+
+    let bearer = format!("Bearer {}", tokens.issue(user(1), "cli", None));
+    let with_token = [json, request_id, ("authorization", bearer.as_str())];
+    assert_malformed(
+        serve(&mount, "POST", uri, &with_token, b"{bad".to_vec()).await,
+        "ref-echo",
+    );
+    assert_eq!(probe.total_runs(), 0);
+}
+
+fn keys(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[tokio::test]
+async fn the_malformed_answer_has_the_shape_of_the_apis_own_validation_failed() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let (status, api_answer) = app
+        .raw(
+            "/api/capabilities/ref-create",
+            "text/plain",
+            Some(&token),
+            "hello",
+        )
+        .await;
+    assert_eq!(status, 422, "{api_answer}");
+    let (status, malformed) = app
+        .raw(
+            "/api/capabilities/ref-create",
+            "application/json",
+            Some(&token),
+            "{bad",
+        )
+        .await;
+    assert_eq!(status, 422, "{malformed}");
+
+    assert_eq!(keys(&malformed), keys(&api_answer));
+    assert_eq!(keys(&malformed["error"]), keys(&api_answer["error"]));
+    assert_eq!(keys(&malformed["meta"]), keys(&api_answer["meta"]));
+    for key in ["code", "http_status", "cli_exit", "retryable"] {
+        assert_eq!(malformed["error"][key], api_answer["error"][key], "{key}");
+    }
+    for key in ["capability", "caller", "idempotent_replay", "request_id"] {
+        assert_eq!(malformed["meta"][key], api_answer["meta"][key], "{key}");
+    }
+    assert_eq!(
+        keys(&malformed["error"]["violations"][0]),
+        keys(&api_answer["error"]["violations"][0])
+    );
+}
