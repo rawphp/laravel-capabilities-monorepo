@@ -250,46 +250,38 @@ impl<U> Clone for RouteHandler<U> {
 }
 
 impl<U: Actor> RouteHandler<U> {
-    /// Answer with the API. Only the invoke route loads the body, under the app's limits; the
-    /// other routes never read it. On invoke, a body the framework refuses (over a limit, or a
-    /// form it cannot read) is `unauthenticated` without a good token, else the framework's
-    /// error. A body that looks like JSON but does not parse is `validation_failed` once the token
-    /// is known good, as in PHP.
+    /// Answer with the API. Only the invoke route reads the body, and only once the token is
+    /// known good, so a caller without one never makes the server buffer a body or store an
+    /// upload; the other routes never read it. A body over a limit, or a form the framework
+    /// cannot read, is then the framework's error. A body that looks like JSON but does not parse
+    /// is `validation_failed`, as in PHP.
     pub async fn serve(self, request: RawRequest) -> Response {
         let (parts, body) = request.into_parts();
+        let unread = Request::from_http(HttpRequest::from_parts(parts.clone(), Body::empty()));
         if !self.invoke {
-            let unread = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
             return from_api_response(self.api.handle(without_body(&unread, self.segments)).await);
         }
-        let mut loaded = Request::from_http(HttpRequest::from_parts(parts.clone(), body));
-        let malformed = match loaded.load_input().await {
-            Ok(()) => request_body(&loaded) == RequestBody::Malformed,
-            Err(error) => {
-                let unparsed_json =
-                    error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded);
-                loaded = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
-                if !unparsed_json {
-                    let probe = self.probe(&loaded).await;
-                    if probe.status != 200 {
-                        return from_api_response(probe);
-                    }
-                    return error.into_response();
-                }
-                true
-            }
-        };
-        if malformed {
-            return from_api_response(self.malformed(&loaded).await);
+        let probe = self.probe(&unread).await;
+        if probe.status != 200 {
+            return from_api_response(probe);
         }
-        from_api_response(
-            self.api
-                .handle(to_api_request(&loaded, self.segments))
-                .await,
-        )
+        let mut loaded = Request::from_http(HttpRequest::from_parts(parts, body));
+        match loaded.load_input().await {
+            Ok(()) if request_body(&loaded) != RequestBody::Malformed => from_api_response(
+                self.api
+                    .handle(to_api_request(&loaded, self.segments))
+                    .await,
+            ),
+            Ok(()) => from_api_response(self.malformed(&unread, &probe)),
+            Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
+                from_api_response(self.malformed(&unread, &probe))
+            }
+            Err(error) => error.into_response(),
+        }
     }
 
-    /// The API's answer to `GET {prefix}/health` with the request's headers: the token check's
-    /// answer when the token is missing or bad, so the answer is the API's own.
+    /// The API's answer to `GET {prefix}/health` with the request's headers: `200` for a good
+    /// token, else the token check's own answer.
     async fn probe(&self, request: &Request) -> ApiResponse {
         let path = api_path(request, self.segments);
         let (prefix, _) = path.rsplit_once('/').unwrap_or_default();
@@ -301,15 +293,11 @@ impl<U: Actor> RouteHandler<U> {
             .await
     }
 
-    /// The answer to a malformed invoke body: the token check's answer when it fails, else
-    /// `validation_failed` for the named capability.
-    async fn malformed(&self, request: &Request) -> ApiResponse {
+    /// The `validation_failed` answer to a malformed invoke body for the named capability, with
+    /// the meta of the passed token check.
+    fn malformed(&self, request: &Request, probe: &ApiResponse) -> ApiResponse {
         let path = api_path(request, self.segments);
         let (_, name) = path.rsplit_once('/').unwrap_or_default();
-        let probe = self.probe(request).await;
-        if probe.status != 200 {
-            return probe;
-        }
         let failure = Failure::new(ErrorCode::ValidationFailed, "Malformed JSON body.")
             .with_violations(vec![Violation::new("body", "invalid_json")]);
         let mut meta = probe.body["meta"].clone();
