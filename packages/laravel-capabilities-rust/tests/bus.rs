@@ -784,6 +784,25 @@ async fn output_that_fails_its_schema_is_output_invalid_and_stored() {
 }
 
 #[tokio::test]
+async fn output_invalid_is_audited() {
+    assert!(AuditRecorder::results().is_empty());
+    let h = harness();
+    let failure = h
+        .bus
+        .invoke_value(
+            "ref-bad-output",
+            user(1),
+            Caller::Cli,
+            json!({ "message": "x" }),
+            Some("k1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::OutputInvalid);
+    assert_eq!(AuditRecorder::results(), ["output_invalid"]);
+}
+
+#[tokio::test]
 async fn output_validation_can_be_turned_off() {
     let probe = Arc::new(Probe::default());
     let config = RegistryConfig {

@@ -7,15 +7,18 @@ When implemented, the tests are the source of truth for what the product is and 
 
 Policy: **unit tests only**, no DB, mocks/fakes, **≥95% coverage** when implemented (`AGENTS.md`).
 
-Scope: core, messaging, and CLI. The AI package (`packages/laravel-capabilities-ai`) has no
-inventory rows; its own unit suite and README define its behaviour.
+Scope: core, messaging, CLI, and the Rust crate. The AI package
+(`packages/laravel-capabilities-ai`) has no inventory rows; its own unit suite and README
+define its behaviour. Rust rows (`rust: <fn>`) name existing cargo tests; the generator
+never writes a Rust file.
 
-**Cases: 5023 total — 5023 implemented, 0 remaining**
+**Cases: 5125 total — 5125 implemented, 0 remaining**
 
 - happy: 2040
 - fail: 1743
 - edge: 982
-- go: 258
+- go: 259
+- rust: 101
 
 Regenerate scaffold (safe — does not wipe implemented tests):
 
@@ -26,7 +29,8 @@ python3 tools/sync_requirements_inventory.py
 
 Only missing files and pure AUTO-GENERATED stubs are rewritten; implemented suites
 (no AUTO-GENERATED marker) are skipped with a written/skipped count on stdout/stderr.
-Then sync marks inventory cases done when matching Pest `it()` / Go `Test*` exist.
+Then sync marks inventory cases done when matching Pest `it()` / Go `Test*` / Rust
+`#[test]` fns exist.
 Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 
 ## Core (`packages/laravel-capabilities`)
@@ -5823,8 +5827,153 @@ Extend the catalog in the generator and re-run; do not hand-edit pure stubs.
 - [x] TestDocssayidempotencyalwayssent [D-016]
 - [x] TestDocssayexitcodesstable [D-016]
 
-### `internal/api/wire_contract_test.go` (3)
+### `internal/api/wire_contract_test.go` (4)
 
 - [x] TestWireContractCasesDecodeWithCLIEnvelopeTypes [RS-001]
 - [x] TestWireContractErrorCodesMatchCLIExitAndStatusTables [RS-001]
 - [x] TestWireContractSchemaVectorsAgainstPHPSnapshot [RS-012]
+- [x] TestWireContractSchemaVectorsAgainstRustSnapshot [RS-012]
+
+## Rust (`packages/laravel-capabilities-rust`)
+
+RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login --token`, `catalog`, `describe` and `run` are run against a sample Rust app on MySQL 8 and the run is recorded on the pull request. Until that record exists, RS-014 is owed.
+
+### `tests/error_codes.rs` (3)
+
+- [x] rust: error_code_map_equals_the_wire_file [RS-001]
+- [x] rust: error_codes_serialize_as_their_wire_names [RS-001]
+- [x] rust: a_failure_takes_its_defaults_from_the_map [RS-001]
+
+### `tests/wire_contract.rs` (1)
+
+- [x] rust: every_wire_case_replays_through_api_handle [RS-003]
+
+### `tests/compile_fail.rs` (1)
+
+- [x] rust: a_capability_without_authorize_does_not_compile [RS-004]
+
+### `tests/boot.rs` (8)
+
+- [x] rust: a_duplicate_name_fails_boot [RS-005]
+- [x] rust: a_malformed_name_fails_boot [RS-005]
+- [x] rust: a_reserved_name_fails_boot [RS-005]
+- [x] rust: an_unknown_surface_in_config_fails_boot [RS-005]
+- [x] rust: a_name_may_start_with_a_digit [RS-005]
+- [x] rust: only_cli_and_http_come_from_a_token_row [RS-009]
+- [x] rust: callers_name_their_surface [RS-009]
+- [x] rust: the_provider_holds_the_one_registration_path [RS-015]
+
+### `tests/provider.rs` (9)
+
+- [x] rust: an_unknown_surface_fails_mount [RS-005]
+- [x] rust: a_bad_capability_fails_mount [RS-005]
+- [x] rust: an_unknown_surface_fails_install_and_registers_nothing [RS-005]
+- [x] rust: register_reads_the_section_and_boot_reports_its_error [RS-005]
+- [x] rust: none_is_an_unknown_surface_like_any_other_name [RS-005]
+- [x] rust: without_http_or_cli_the_mount_has_no_routes [RS-015]
+- [x] rust: without_http_or_cli_install_registers_no_route_file [RS-015]
+- [x] rust: a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes [RS-015]
+- [x] rust: the_registry_still_builds_with_the_one_registration_path [RS-015]
+
+### `tests/api.rs` (7)
+
+- [x] rust: an_unauthenticated_envelope_names_no_capability_or_caller [RS-006]
+- [x] rust: every_bad_credential_is_unauthenticated [RS-006]
+- [x] rust: a_token_expires_on_the_clock [RS-006]
+- [x] rust: a_failing_token_store_is_internal_not_unauthenticated [RS-006]
+- [x] rust: a_missing_body_is_an_empty_object_and_an_array_body_fails_at_root [RS-007]
+- [x] rust: invoke_of_an_unreachable_capability_is_forbidden [RS-008]
+- [x] rust: a_claimed_caller_header_is_ignored [RS-009]
+
+### `tests/bridge.rs` (8)
+
+- [x] rust: a_missing_unknown_expired_or_unknown_caller_token_is_the_unauthenticated_envelope [RS-006]
+- [x] rust: every_route_answers_unauthenticated_without_a_token_exactly_when_it_requires_one [RS-006]
+- [x] rust: a_malformed_json_body_without_a_token_is_unauthenticated [RS-006]
+- [x] rust: a_body_the_framework_refuses_is_unauthenticated_without_a_token [RS-006]
+- [x] rust: a_malformed_json_body_is_validation_failed_and_never_runs [RS-007]
+- [x] rust: the_malformed_answer_has_the_shape_of_the_apis_own_validation_failed [RS-007]
+- [x] rust: a_capability_is_invoked_through_the_bridge_and_runs_once [RS-015]
+- [x] rust: without_http_or_cli_there_are_no_routes [RS-015]
+
+### `tests/auth.rs` (6)
+
+- [x] rust: a_row_with_another_caller_never_resolves [RS-006]
+- [x] rust: a_token_stops_resolving_at_its_expiry [RS-006]
+- [x] rust: a_revoked_token_never_resolves [RS-006]
+- [x] rust: a_token_resolves_to_its_user_and_caller [RS-009]
+- [x] rust: a_token_is_64_hex_characters_and_unique [RS-013]
+- [x] rust: only_the_hash_is_stored [RS-013]
+
+### `tests/schemas.rs` (6)
+
+- [x] rust: violation_paths_use_the_php_format [RS-007]
+- [x] rust: a_missing_property_is_reported_at_its_own_path [RS-007]
+- [x] rust: an_extra_property_is_reported_at_its_own_path [RS-007]
+- [x] rust: a_root_level_type_error_is_reported_at_root [RS-007]
+- [x] rust: emitted_catalog_equals_the_rust_snapshot [RS-012]
+- [x] rust: every_schema_vector_gets_its_verdict [RS-012]
+
+### `tests/bus.rs` (19)
+
+- [x] rust: invalid_input_never_runs [RS-007]
+- [x] rust: input_that_fails_to_deserialize_is_validation_failed_at_root [RS-007]
+- [x] rust: a_malformed_key_is_validation_failed_before_schema_validation [RS-007]
+- [x] rust: deny_is_forbidden_writes_no_row_and_never_runs [RS-008]
+- [x] rust: a_surface_the_capability_does_not_allow_is_forbidden_and_never_runs [RS-008]
+- [x] rust: a_surface_disabled_globally_is_forbidden_for_every_capability [RS-008]
+- [x] rust: revoked_access_never_replays [RS-008]
+- [x] rust: the_invocation_carries_the_user_caller_and_capability [RS-009]
+- [x] rust: the_same_key_and_body_replays_without_running_again [RS-010]
+- [x] rust: the_hash_ignores_key_order_and_explicit_defaults [RS-010]
+- [x] rust: the_same_key_with_another_body_is_a_conflict_that_is_not_retryable [RS-010]
+- [x] rust: a_processing_row_is_a_retryable_conflict_that_names_the_key_even_past_its_ttl [RS-010]
+- [x] rust: an_expired_completed_row_is_replaced_and_runs_again [RS-010]
+- [x] rust: a_key_is_scoped_to_the_user_and_the_capability [RS-010]
+- [x] rust: a_failing_claim_is_internal_and_never_runs [RS-010]
+- [x] rust: output_that_fails_its_schema_is_output_invalid_and_stored [RS-011]
+- [x] rust: output_invalid_is_audited [RS-011]
+- [x] rust: output_validation_can_be_turned_off [RS-011]
+- [x] rust: a_typed_input_is_validated_against_the_schema_like_http [RS-015]
+
+### `tests/store.rs` (4)
+
+- [x] rust: a_key_is_claimed_once [RS-010]
+- [x] rust: only_an_expired_completed_row_is_replaced [RS-010]
+- [x] rust: prune_removes_only_expired_completed_rows [RS-010]
+- [x] rust: every_identity_component_scopes_the_key [RS-010]
+
+### `tests/sql.rs` (18)
+
+- [x] rust: an_unknown_token_resolves_to_none [RS-006]
+- [x] rust: a_token_expires_at_its_expiry [RS-006]
+- [x] rust: a_row_with_an_unknown_caller_resolves_to_none [RS-006]
+- [x] rust: a_token_whose_user_is_missing_resolves_to_none [RS-006]
+- [x] rust: a_token_resolves_by_its_hash_to_its_user_and_caller [RS-009]
+- [x] rust: postgres_claims_in_one_upsert_with_numbered_placeholders [RS-010]
+- [x] rust: sqlite_claims_in_one_upsert [RS-010]
+- [x] rust: mysql_8_and_mariadb_claim_a_new_key_with_one_insert_ignore [RS-010]
+- [x] rust: mysql_8_and_mariadb_take_over_an_expired_completed_row_with_a_guarded_update [RS-010]
+- [x] rust: postgres_and_sqlite_take_over_only_an_expired_completed_row_in_the_same_upsert [RS-010]
+- [x] rust: prune_deletes_only_expired_completed_rows [RS-010]
+- [x] rust: the_bus_claims_runs_and_completes_once_through_sql [RS-010]
+- [x] rust: the_bus_replays_a_completed_row_with_the_same_hash_without_running [RS-010]
+- [x] rust: the_bus_answers_conflict_for_a_completed_row_with_another_hash [RS-010]
+- [x] rust: a_processing_row_past_its_ttl_is_never_replaced_and_run_is_never_reached [RS-010]
+- [x] rust: issue_stores_only_the_hash_and_returns_the_token_once [RS-013]
+- [x] rust: the_default_token_is_32_os_random_bytes_as_lowercase_hex [RS-013]
+- [x] rust: issue_rejects_any_caller_but_cli_and_http_before_any_statement [RS-013]
+
+### `tests/app.rs` (11)
+
+- [x] rust: an_app_with_an_unknown_surface_fails_to_boot [RS-005]
+- [x] rust: an_app_answers_a_malformed_invoke_body_validation_failed [RS-007]
+- [x] rust: capabilities_run_exits_with_the_failure_cli_code [RS-008]
+- [x] rust: capabilities_run_invokes_through_the_bus_as_artisan_and_prints_the_data [RS-009]
+- [x] rust: a_handler_resolves_the_bus_from_the_container_and_invokes_with_its_own_caller [RS-009]
+- [x] rust: capabilities_prune_deletes_expired_completed_rows_and_says_how_many [RS-010]
+- [x] rust: capabilities_token_prints_a_new_token_once_and_stores_only_its_hash [RS-013]
+- [x] rust: capabilities_token_two_issues_print_two_different_tokens [RS-013]
+- [x] rust: capabilities_token_rejects_a_caller_other_than_cli_or_http [RS-013]
+- [x] rust: an_app_serves_invoke_through_its_router_and_runs_the_capability_once [RS-015]
+- [x] rust: capabilities_run_takes_an_idempotency_key_into_the_shared_store [RS-015]
