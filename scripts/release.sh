@@ -53,8 +53,8 @@
 #   9. cargo llvm-cov --features mysql,postgres,sqlite
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
-#   Refused before any cargo command runs unless rustc is the toolchain the CI
-#   Rust job pins
+#   Refused before the confirm, the --squash push and any gate unless rustc is
+#   the toolchain the CI Rust job pins
 #   (tests/ui/*.stderr records that compiler's exact diagnostics).
 #
 # Matches CI: .github/workflows/tests.yml (split is blocked until these are green).
@@ -482,6 +482,42 @@ if [[ "$SQUASH" -eq 1 ]]; then
   printf '  unpushed commits to fold (%s..HEAD): %s\n' "$SQUASH_BASE" "$commit_count"
 fi
 
+# --- Rust toolchain preflight (before the confirm, the squash push and any gate) ---
+
+# Checks that cost nothing and refuse often (an exact rustc pin) run here, so a
+# refusal never lands after --squash has pushed the branch.
+rust_preflight() {
+  if ! command -v cargo >/dev/null; then
+    fail "cargo not found on PATH (required for laravel-capabilities-rust gates)"
+  fi
+  if [[ ! -d "$ROOT/packages/laravel-capabilities-rust" ]]; then
+    fail "packages/laravel-capabilities-rust missing"
+  fi
+  # CI pins rustc because tests/ui/*.stderr records its exact diagnostics, so
+  # another compiler can fail (or pass) what CI would not. Read the pin from the
+  # workflow rather than copying it here.
+  local ci_toolchain rustc_version
+  ci_toolchain="$(awk '
+    /^  rust:/ { in_job = 1; next }
+    in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+    in_job && /^ *toolchain:/ { gsub(/["\047]/, "", $2); print $2; exit }
+  ' "$ROOT/.github/workflows/tests.yml" 2>/dev/null || true)"
+  if [[ -z "$ci_toolchain" ]]; then
+    fail "no pinned toolchain in the CI Rust job (.github/workflows/tests.yml, rust: toolchain:)"
+  fi
+  rustc_version="$(cd "$ROOT/packages/laravel-capabilities-rust" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
+  if [[ "$rustc_version" != "$ci_toolchain" ]]; then
+    fail "rustc ${rustc_version:-(not found)} does not match the CI Rust job's toolchain $ci_toolchain (run: rustup toolchain install $ci_toolchain --component rustfmt,clippy,llvm-tools-preview && rustup override set $ci_toolchain, in packages/laravel-capabilities-rust)"
+  fi
+  if ! (cd "$ROOT/packages/laravel-capabilities-rust" && cargo llvm-cov --version >/dev/null 2>&1); then
+    fail "cargo llvm-cov not available (install cargo-llvm-cov and the llvm-tools-preview rustup component)"
+  fi
+}
+
+if [[ "$SKIP_RUST" -eq 0 ]]; then
+  rust_preflight
+fi
+
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------
 
 if [[ "$DRY_RUN" -eq 0 && "$ASSUME_YES" -eq 0 ]]; then
@@ -586,31 +622,6 @@ run_cli_gates() {
 
 run_rust_gates() {
   log "Rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov"
-  if ! command -v cargo >/dev/null; then
-    fail "cargo not found on PATH (required for laravel-capabilities-rust gates)"
-  fi
-  if [[ ! -d "$ROOT/packages/laravel-capabilities-rust" ]]; then
-    fail "packages/laravel-capabilities-rust missing"
-  fi
-  # CI pins rustc because tests/ui/*.stderr records its exact diagnostics, so
-  # another compiler can fail (or pass) what CI would not. Read the pin from the
-  # workflow rather than copying it here.
-  local ci_toolchain rustc_version
-  ci_toolchain="$(awk '
-    /^  rust:/ { in_job = 1; next }
-    in_job && /^  [A-Za-z0-9_-]+:/ { exit }
-    in_job && /^ *toolchain:/ { gsub(/["\047]/, "", $2); print $2; exit }
-  ' "$ROOT/.github/workflows/tests.yml" 2>/dev/null || true)"
-  if [[ -z "$ci_toolchain" ]]; then
-    fail "no pinned toolchain in the CI Rust job (.github/workflows/tests.yml, rust: toolchain:)"
-  fi
-  rustc_version="$(cd "$ROOT/packages/laravel-capabilities-rust" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
-  if [[ "$rustc_version" != "$ci_toolchain" ]]; then
-    fail "rustc ${rustc_version:-(not found)} does not match the CI Rust job's toolchain $ci_toolchain (run: rustup toolchain install $ci_toolchain --component rustfmt,clippy,llvm-tools-preview && rustup override set $ci_toolchain, in packages/laravel-capabilities-rust)"
-  fi
-  if ! (cd "$ROOT/packages/laravel-capabilities-rust" && cargo llvm-cov --version >/dev/null 2>&1); then
-    fail "cargo llvm-cov not available (install cargo-llvm-cov and the llvm-tools-preview rustup component)"
-  fi
   # The Rust job in .github/workflows/tests.yml, command for command and in order.
   # COVERAGE_ALLOWLIST holds exactly one file: the adapter that implements the
   # crate's Db trait on Laravel for Rust's database layer.

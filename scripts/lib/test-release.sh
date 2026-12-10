@@ -8,8 +8,9 @@
 #   4. Temp git fixtures: strict tags, reachable range tag, squash base = unpushed
 #      commits only (never rewrites history already on origin)
 #   5. Rust gates: same cargo commands, in the same order, as the CI Rust job,
-#      run before the tag; run_rust_gates against a fake cargo and rustc (order,
-#      stop on failure, refusals incl. a rustc other than the one CI pins)
+#      run before the tag; rust_preflight + run_rust_gates against a fake cargo and
+#      rustc (order, stop on failure, refusals incl. a rustc other than the one CI
+#      pins, all before the confirm and the --squash push)
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -511,6 +512,17 @@ else
   fail_case "Rust gates run before 'All quality gates passed', the dry-run exit and the tag" \
     "lines: run_rust_gates=$_ln_rust passed=$_ln_passed dry-run=$_ln_dry tag=$_ln_tag"
 fi
+_ln_pre="$(release_line '^  rust_preflight$')"
+_ln_confirm="$(release_line '^  read -r -p "Proceed with gates')"
+_ln_squash="$(release_line '^    git reset --soft "\$SQUASH_BASE"')"
+if [[ -n "$_ln_pre" && -n "$_ln_confirm" && -n "$_ln_squash" ]] \
+  && (( _ln_pre < _ln_confirm && _ln_confirm < _ln_squash )) \
+  && grep -q '^if \[\[ "\$SKIP_RUST" -eq 0 \]\]; then' <<<"$(grep -B1 '^  rust_preflight$' "$RELEASE_SH")"; then
+  pass "Rust preflight runs unless --skip-rust, before the confirm and the --squash push"
+else
+  fail_case "Rust preflight runs unless --skip-rust, before the confirm and the --squash push" \
+    "lines: rust_preflight=$_ln_pre confirm=$_ln_confirm squash=$_ln_squash"
+fi
 if [[ -n "$_ci_toolchain" ]]; then
   pass "CI Rust job pins a toolchain ($_ci_toolchain)"
 else
@@ -520,6 +532,7 @@ fi
 printf '\n-- Rust gates (run_rust_gates with a fake cargo) --\n'
 # shellcheck disable=SC1090
 eval "$_rel_rust_fn" 2>/dev/null || true
+eval "$(extract_fn rust_preflight)" 2>/dev/null || true
 _tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
 cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
@@ -547,7 +560,7 @@ chmod +x "$_tmp_rs/bin/cargo"
 ln -s "$_tmp_rs/bin/cargo" "$_tmp_rs/norustc/cargo"
 ln -s "$(command -v awk)" "$_tmp_rs/norustc/awk"
 
-# Runs run_rust_gates in a subshell with errexit on and release.sh's exiting fail(),
+# Runs rust_preflight then run_rust_gates in a subshell with errexit on and release.sh's exiting fail(),
 # as release.sh runs it. Args: root, PATH, cargo call log, cargo args to fail on,
 # rustc version the fake reports (default: the version the CI Rust job pins).
 # The fake rustc logs its calls to "<cargo call log>.rustc".
@@ -562,11 +575,12 @@ run_fake_rust_gates() {
       FAKE_RUSTC_LOG="$3.rustc"
     : >"$FAKE_CARGO_LOG"
     : >"$FAKE_RUSTC_LOG"
+    rust_preflight
     run_rust_gates
   )
 }
 
-if declare -F run_rust_gates >/dev/null; then
+if declare -F run_rust_gates >/dev/null && declare -F rust_preflight >/dev/null; then
   _rs_crate="laravel-capabilities-rust"
   set +e
   run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/ok.log" >/dev/null 2>&1
@@ -582,7 +596,7 @@ $_rs_crate|test
 $_rs_crate|test --features mysql,postgres,sqlite
 $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" \
     "$(cat "$_tmp_rs/ok.log")"
-  assert_eq "run_rust_gates asks rustc for its version in the crate, where a rustup override applies" \
+  assert_eq "the Rust preflight asks rustc for its version in the crate, where a rustup override applies" \
     "$_rs_crate|--version" "$(cat "$_tmp_rs/ok.log.rustc")"
 
   set +e
@@ -608,9 +622,9 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   _rs_rc=$?
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q 'cargo-llvm-cov' <<<"$_rs_err" && ! grep -q 'fmt --check' "$_tmp_rs/nollvm.log"; then
-    pass "run_rust_gates refuses before any gate when cargo llvm-cov is missing"
+    pass "the Rust preflight refuses before any gate when cargo llvm-cov is missing"
   else
-    fail_case "run_rust_gates refuses before any gate when cargo llvm-cov is missing" "rc=$_rs_rc err='$_rs_err'"
+    fail_case "the Rust preflight refuses before any gate when cargo llvm-cov is missing" "rc=$_rs_rc err='$_rs_err'"
   fi
 
   set +e
@@ -618,9 +632,9 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   _rs_rc=$?
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q 'cargo not found on PATH' <<<"$_rs_err"; then
-    pass "run_rust_gates refuses when cargo is not on PATH"
+    pass "the Rust preflight refuses when cargo is not on PATH"
   else
-    fail_case "run_rust_gates refuses when cargo is not on PATH" "rc=$_rs_rc err='$_rs_err'"
+    fail_case "the Rust preflight refuses when cargo is not on PATH" "rc=$_rs_rc err='$_rs_err'"
   fi
 
   set +e
@@ -629,9 +643,9 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q 'packages/laravel-capabilities-rust missing' <<<"$_rs_err" \
     && [[ ! -s "$_tmp_rs/nocrate.log" ]]; then
-    pass "run_rust_gates refuses when the crate is missing"
+    pass "the Rust preflight refuses when the crate is missing"
   else
-    fail_case "run_rust_gates refuses when the crate is missing" "rc=$_rs_rc err='$_rs_err'"
+    fail_case "the Rust preflight refuses when the crate is missing" "rc=$_rs_rc err='$_rs_err'"
   fi
 
   set +e
@@ -640,9 +654,9 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q "rustc 0.0.1 does not match the CI Rust job's toolchain $_ci_toolchain" <<<"$_rs_err" \
     && [[ ! -s "$_tmp_rs/rustc.log" ]]; then
-    pass "run_rust_gates refuses before any cargo call when rustc is not the CI-pinned toolchain"
+    pass "the Rust preflight refuses before any cargo call when rustc is not the CI-pinned toolchain"
   else
-    fail_case "run_rust_gates refuses before any cargo call when rustc is not the CI-pinned toolchain" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/rustc.log")'"
+    fail_case "the Rust preflight refuses before any cargo call when rustc is not the CI-pinned toolchain" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/rustc.log")'"
   fi
 
   set +e
@@ -651,9 +665,9 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q 'no pinned toolchain in the CI Rust job' <<<"$_rs_err" \
     && [[ ! -s "$_tmp_rs/nopin.log" ]]; then
-    pass "run_rust_gates refuses when the CI Rust job's toolchain cannot be read"
+    pass "the Rust preflight refuses when the CI Rust job's toolchain cannot be read"
   else
-    fail_case "run_rust_gates refuses when the CI Rust job's toolchain cannot be read" "rc=$_rs_rc err='$_rs_err'"
+    fail_case "the Rust preflight refuses when the CI Rust job's toolchain cannot be read" "rc=$_rs_rc err='$_rs_err'"
   fi
 
   set +e
@@ -662,12 +676,12 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   set -e
   if [[ "$_rs_rc" -ne 0 ]] && grep -q "rustc (not found) does not match the CI Rust job's toolchain $_ci_toolchain" <<<"$_rs_err" \
     && [[ ! -s "$_tmp_rs/norustc.log" ]]; then
-    pass "run_rust_gates refuses before any cargo call when rustc is not on PATH"
+    pass "the Rust preflight refuses before any cargo call when rustc is not on PATH"
   else
-    fail_case "run_rust_gates refuses before any cargo call when rustc is not on PATH" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/norustc.log")'"
+    fail_case "the Rust preflight refuses before any cargo call when rustc is not on PATH" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/norustc.log")'"
   fi
 else
-  fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() missing from release.sh"
+  fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() or rust_preflight() missing from release.sh"
 fi
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"

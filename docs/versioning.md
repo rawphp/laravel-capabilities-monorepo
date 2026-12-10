@@ -65,8 +65,9 @@ Setup (repo secrets / empty package remotes) is documented in the workflow file 
 |---|---|
 | Preflight | `main`/`master` only, clean tree, fetch tags, `HEAD` vs `origin` rules |
 | Version | `patch` / `minor` / `major` / explicit `vX.Y.Z` (first release: patch/minor → `v0.1.0`) |
+| Rust preflight | Unless `--skip-rust` (dry-run only): `cargo` and `cargo llvm-cov` on `PATH`, and `rustc` in `packages/laravel-capabilities-rust` is exactly the toolchain the CI Rust job pins. Runs before the confirm and the `--squash` push |
 | Optional `--squash` | Fold the commits not yet on origin (`origin/<branch>..HEAD`, e.g. the CHANGELOG promotion) into one clean commit (`-m` message) and push the branch as a fast-forward. Refuses when nothing is unpushed; history already on origin is never rewritten, and the script never force-pushes |
-| Gates | `composer format:test` (Pint) + `composer analyse` (PHPStan) + `composer test` (core + messaging + AI Pest) + `gofmt -l` + `composer test:cli` (`go test ./...`) — CI's gates without the coverage floor, which CI already enforced on the PR |
+| Gates | `composer format:test` (Pint) + `composer analyse` (PHPStan) + `composer test` (core + messaging + AI Pest) + `gofmt -l` + `composer test:cli` (`go test ./...`), with no PHP or Go coverage floor (CI enforced those on the PR). Then the CI Rust job's commands in `packages/laravel-capabilities-rust`: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test` (each plain and with `--features mysql,postgres,sqlite`), and `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95` |
 | Tag + push | Annotated monorepo `v*` tag → `git push origin refs/tags/…` → split workflow + CLI GoReleaser |
 
 ```bash
