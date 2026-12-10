@@ -28,6 +28,8 @@ One sentence: *Define what the product can do once; let every agent-era channel 
   **Read when:** conversation turns, LLM client seam, progress store
 - `@packages/capabilities-cli/` — Go product CLI (HTTP client only; D-016)  
   **Read when:** CLI auth/catalog/run (HTTP). Product MCP is server-side (`laravel/mcp` via core auto-register) — not the CLI.
+- `@packages/laravel-capabilities-rust/` — Rust crate `laravel-capabilities` for Laravel for Rust apps: registry, bus, in-memory stores, framework-free v1 `Api::handle`; replays `contract/wire/v1`  
+  **Read when:** Rust server work. Not split or published yet (`publish = false`).
 
 ## Monorepo packages
 
@@ -37,6 +39,7 @@ One sentence: *Define what the product can do once; let every agent-era channel 
 | `packages/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | Telegram first: webhooks, identity, threads, chat approval notifier |
 | `packages/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | Turn / proposal runtime, pluggable `LlmClient`, progress store; tools only via `CapabilityBus::invoke` |
 | `packages/capabilities-cli` | `rawphp/capabilities-cli` | `rawphp/capabilities-cli` | Downloadable Go HTTP client: auth + catalog + run only (no MCP stdio) |
+| `packages/laravel-capabilities-rust` | `laravel-capabilities` (crate, `publish = false`) | none yet (not in the split matrix) | Rust registry, bus pipeline, idempotency + token stores (in-memory), v1 API handler held to `contract/wire/v1` |
 
 Namespaces: `Rawphp\Capabilities\` (core), `Rawphp\CapabilitiesMessaging\` (messaging), `Rawphp\CapabilitiesAi\` (AI).
 
@@ -70,17 +73,17 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 
 | Rule | Meaning |
 |---|---|
-| **Unit tests only** | Every test is a unit test (Pest/PHPUnit unit, or Go unit tests for the CLI). |
+| **Unit tests only** | Every test is a unit test (Pest/PHPUnit unit, Go unit tests for the CLI, or `cargo test` unit/integration-target tests for the Rust crate). The "zero feature tests" and "no database" rules cover Rust too: no booted app, no SQL, no live HTTP server. |
 | **Zero feature tests** | No `tests/Feature`, no `Http::` end-to-end app routes, no `RefreshDatabase`, no full request lifecycle “as integration.” |
 | **No database required** | Tests must pass with **no MySQL/Postgres/SQLite**, no migrations run, no schema. Do not configure a test DB for this monorepo. |
 | **Mock external boundaries** | Mock/fake: Eloquent/query builders, stores (approval, idempotency, audit), HTTP clients, `laravel/ai`, `laravel/mcp`, queue/bus, filesystem, clock, config where needed. |
 | **No live peers in CI for package truth** | Adapter “contract” behaviour is still **unit-tested** against mocks or narrow in-memory fakes of peer interfaces — not against a full installed peer + DB app unless explicitly revised in this file. |
-| **≥95% coverage** | Line (and preferably branch) coverage for each PHP package under `packages/*/src` must be **95% or higher**. Same bar for the Go CLI (module total, CI Go job). Below 95% is a **failed** task — not a warning. |
+| **≥95% coverage** | Line (and preferably branch) coverage for each PHP package under `packages/*/src` must be **95% or higher**. Same bar for the Go CLI (module total, CI Go job) and the Rust crate (line coverage of `packages/laravel-capabilities-rust/src`, CI Rust job). Below 95% is a **failed** task — not a warning. |
 
 ### Coverage floor (blocking)
 
-- **Minimum: 95%** unit-test coverage on package source (`packages/laravel-capabilities/src`, `packages/laravel-capabilities-messaging/src`, `packages/laravel-capabilities-ai/src`, and Go packages for the CLI).
-- Measured with Pest/PCOV (or Xdebug) for PHP and `go test -coverprofile` for the CLI. CI (`.github/workflows/tests.yml`, main PHP job + Go job) runs the same commands: `composer coverage:core` · `composer coverage:messaging` · `composer coverage:ai` (each `pest --coverage --min=95` on that package; `composer coverage` runs all three) and `composer coverage:cli` (`packages/capabilities-cli/scripts/coverage.sh`). For Go the 95% bar is on the **module total** from `go tool cover -func`, not per package.
+- **Minimum: 95%** unit-test coverage on package source (`packages/laravel-capabilities/src`, `packages/laravel-capabilities-messaging/src`, `packages/laravel-capabilities-ai/src`, Go packages for the CLI, and `packages/laravel-capabilities-rust/src`).
+- Measured with Pest/PCOV (or Xdebug) for PHP and `go test -coverprofile` for the CLI. CI (`.github/workflows/tests.yml`, main PHP job + Go job) runs the same commands: `composer coverage:core` · `composer coverage:messaging` · `composer coverage:ai` (each `pest --coverage --min=95` on that package; `composer coverage` runs all three) and `composer coverage:cli` (`packages/capabilities-cli/scripts/coverage.sh`). For Go the 95% bar is on the **module total** from `go tool cover -func`, not per package. For Rust, the CI Rust job runs `cargo llvm-cov --fail-under-lines 95` in `packages/laravel-capabilities-rust` (tool: `cargo-llvm-cov`, needs the `llvm-tools-preview` component).
 - Coverage is **necessary but not sufficient**: 95% of weak asserts does not pass review. Tests must exercise real behaviour (happy path + intentional edges).
 - Do **not** game coverage with empty asserts, `@codeCoverageIgnore` on production logic, or shipping dead code to “raise %.”
 - New code that drops the package below 95% must not be committed. Raise tests (or delete dead paths) before marking done.
@@ -94,6 +97,7 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 - Approval/idempotency: in-memory fake stores implementing the same interfaces as production drivers.
 - Messaging: mock HTTP Bot API / webhook payload objects; no real Telegram.
 - Go CLI: `net/http/httptest` or interface mocks for the API client; local schema validate without a server.
+- Rust crate: call `Api::handle` / `CapabilityBus` directly with `InMemoryIdempotencyStore` + `InMemoryTokenResolver` (injectable clocks); compile-fail contracts via `trybuild` (`tests/ui/`).
 
 ### Forbidden in this repo
 
@@ -125,10 +129,16 @@ packages/laravel-capabilities-ai/
 packages/capabilities-cli/
   **/*_test.go          # Go unit tests next to code; no live network by default
 
+packages/laravel-capabilities-rust/
+  Cargo.toml
+  tests/*.rs            # cargo test targets; in-memory stores, no DB, no server
+  tests/ui/             # trybuild compile-fail fixtures (rustc-version pinned in CI)
+  tests/fixtures/wire/v1/  # synced copy of contract/wire/v1
+
 docs/requirements-inventory.md  # every spec requirement → TODO unit test checklist
 ```
 
-Do **not** put package behaviour tests under monorepo-root `tests/`. Each Composer/Go package owns its suite.
+Do **not** put package behaviour tests under monorepo-root `tests/`. Each Composer/Go/Cargo package owns its suite.
 
 ### Spec → TODO tests
 
@@ -138,13 +148,13 @@ Do **not** put package behaviour tests under monorepo-root `tests/`. Each Compos
 - **Gap report (matrix-aware):** `python3 tools/report_inventory_gaps.py` prints remaining inventory gaps after the same matching (totals + by package; does not rewrite the inventory).
 - **Source of truth:** when implemented, the tests define what the product is and is not. Spec text that has no scenario is incomplete; behaviour without a unit scenario is not specified for this monorepo.
 - Implement todos with mocks/fakes; do not convert them into feature/DB tests.
-- Run: `composer test:core` · `composer test:messaging` · `composer test:ai` · `composer test:cli` (or `composer test` for the PHP packages).
+- Run: `composer test:core` · `composer test:messaging` · `composer test:ai` · `composer test:cli` (or `composer test` for the PHP packages). Rust, in `packages/laravel-capabilities-rust`: `cargo fmt --check` · `cargo clippy --all-targets -- -D warnings` · `cargo test` · `cargo llvm-cov --fail-under-lines 95`.
 
 ### Quality bar
 
 - New behaviour ships with unit tests in the **same** change.
 - Package coverage stays **≥95%** after every change (blocking).
-- Static gates (CI and `scripts/release.sh`): `composer format:test` (Pint, `pint.json`) and `composer analyse` (PHPStan); Go: `gofmt -l` under `packages/capabilities-cli`.
+- Static gates (CI and `scripts/release.sh`): `composer format:test` (Pint, `pint.json`) and `composer analyse` (PHPStan); Go: `gofmt -l` under `packages/capabilities-cli`; Rust (CI only): `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` under `packages/laravel-capabilities-rust`.
 - Do not skip, disable, or comment out failing tests.
 - Prefer TDD: failing unit test → implement → green.
 - If a design seems to “need” a feature test or DB, redesign for injectability (interfaces + fakes) rather than weakening this policy.

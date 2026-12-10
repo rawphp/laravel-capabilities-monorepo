@@ -1,0 +1,49 @@
+{
+  "name": "health",
+  "reason": "Health needs a token by default and reports the wire API version.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities/health"
+      },
+      "expect": {
+        "status": 401,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "unauthenticated",
+            "message": "{{string}}",
+            "http_status": 401,
+            "cli_exit": 3,
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities/health",
+        "token": "a"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "api_version": 1
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,280 @@
+//! The bus: the one pipeline every entry point runs.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::capability::{Actor, Capability, Invocation, internal};
+use crate::error::{ErrorCode, Failure, Violation};
+use crate::idempotency::{
+    Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, StoredOutcome,
+};
+use crate::registry::Registry;
+use crate::surface::Caller;
+
+/// The body field that may carry the idempotency key when no explicit key is given.
+const BODY_KEY: &str = "idempotency_key";
+
+/// What a successful invocation returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invoked {
+    pub data: Value,
+    /// The data is a stored outcome replayed for a repeated key; `run` was not called.
+    pub idempotent_replay: bool,
+}
+
+/// Invokes capabilities by name or by type. Cheap to clone; clones share the registry and
+/// the store.
+pub struct CapabilityBus<U> {
+    registry: Arc<Registry<U>>,
+    store: Arc<dyn IdempotencyStore>,
+}
+
+impl<U> Clone for CapabilityBus<U> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            store: self.store.clone(),
+        }
+    }
+}
+
+impl<U: Actor> CapabilityBus<U> {
+    pub fn new(registry: Registry<U>, store: Arc<dyn IdempotencyStore>) -> Self {
+        Self {
+            registry: Arc::new(registry),
+            store,
+        }
+    }
+
+    pub fn registry(&self) -> &Registry<U> {
+        &self.registry
+    }
+
+    /// Invoke `C` with typed input. The input is serialized and runs the same pipeline as
+    /// [`CapabilityBus::invoke_value`], schema validation included.
+    pub async fn invoke<C: Capability<U>>(
+        &self,
+        user: Arc<U>,
+        caller: Caller,
+        input: &C::Input,
+        idempotency_key: Option<&str>,
+    ) -> Result<Invoked, Failure> {
+        let input = serde_json::to_value(input).map_err(internal)?;
+        self.invoke_value(C::NAME, user, caller, input, idempotency_key)
+            .await
+    }
+
+    /// Invoke a capability by name. `idempotency_key` wins when non-empty; otherwise a string
+    /// `idempotency_key` field of the input is the key. That field is always removed before
+    /// validation.
+    pub async fn invoke_value(
+        &self,
+        name: &str,
+        user: Arc<U>,
+        caller: Caller,
+        mut input: Value,
+        idempotency_key: Option<&str>,
+    ) -> Result<Invoked, Failure> {
+        let Some(entry) = self.registry.get(name) else {
+            return Err(Failure::new(
+                ErrorCode::NotFound,
+                format!("Unknown capability \"{name}\"."),
+            ));
+        };
+        let actor_type = user.actor_type().to_string();
+        let actor_id = user.actor_id();
+        let cx = Invocation::new(user, caller, entry.name());
+        if !entry.effective_surfaces().allows(caller) {
+            return denied(
+                &cx,
+                &actor_type,
+                &actor_id,
+                Failure::new(
+                    ErrorCode::Forbidden,
+                    format!("Capability \"{name}\" is not available on the {caller} surface."),
+                ),
+            );
+        }
+
+        let key = resolve_key(&mut input, idempotency_key)?;
+
+        let violations = entry.input_violations(&input);
+        if !violations.is_empty() {
+            return Err(invalid(violations));
+        }
+
+        let prepared = match entry.handler.prepare(&cx, input).await {
+            Ok(prepared) => prepared,
+            // `prepare` answers `forbidden` only for an `authorize` deny.
+            Err(failure) if failure.code == ErrorCode::Forbidden => {
+                return denied(&cx, &actor_type, &actor_id, failure);
+            }
+            Err(failure) => return Err(failure),
+        };
+
+        let identity = match key {
+            Some(key) if entry.mutates() => {
+                let identity = IdempotencyIdentity::new(&actor_type, &actor_id, name, key);
+                match self.store.claim(&identity, &prepared.hash).await {
+                    Ok(Claim::Claimed) => Some(identity),
+                    Ok(Claim::Lost(row)) => {
+                        let outcome = replay(row, &prepared.hash, identity.key())?;
+                        audit(&cx, &actor_type, &actor_id, &outcome, true);
+                        return outcome.map(|data| Invoked {
+                            data,
+                            idempotent_replay: true,
+                        });
+                    }
+                    Err(error) => return Err(internal(error)),
+                }
+            }
+            _ => None,
+        };
+
+        let mut outcome = entry.handler.execute(&cx, prepared.input).await;
+        if self.registry.validate_output()
+            && let Ok(data) = &outcome
+        {
+            let violations = entry.output_violations(data);
+            if !violations.is_empty() {
+                outcome = Err(Failure::new(
+                    ErrorCode::OutputInvalid,
+                    "The capability returned output that does not match its schema.",
+                )
+                .with_violations(violations));
+            }
+        }
+
+        if let Some(identity) = identity {
+            let stored = match &outcome {
+                Ok(data) => StoredOutcome::Success(data.clone()),
+                Err(failure) => StoredOutcome::Failure(failure.clone()),
+            };
+            let ttl = Duration::from_secs(self.registry.idempotency_ttl_hours() * 3600);
+            if let Err(error) = self
+                .store
+                .complete(&identity, &prepared.hash, &stored, ttl)
+                .await
+            {
+                tracing::error!(
+                    target: "capabilities",
+                    capability = name,
+                    key = identity.key(),
+                    error = %error,
+                    "could not store the idempotent outcome"
+                );
+            }
+        }
+
+        audit(&cx, &actor_type, &actor_id, &outcome, false);
+        outcome.map(|data| Invoked {
+            data,
+            idempotent_replay: false,
+        })
+    }
+}
+
+/// Take the key: the explicit one when non-empty, else a string body field. The body field is
+/// removed either way. A key outside `[A-Za-z0-9._:-]{1,128}` is `validation_failed`.
+fn resolve_key(input: &mut Value, explicit: Option<&str>) -> Result<Option<String>, Failure> {
+    let from_body = input
+        .as_object_mut()
+        .and_then(|fields| fields.remove(BODY_KEY))
+        .and_then(|value| match value {
+            Value::String(key) => Some(key),
+            _ => None,
+        });
+    let key = match explicit.filter(|key| !key.is_empty()) {
+        Some(key) => Some(key.to_string()),
+        None => from_body,
+    };
+    match key {
+        Some(key) if !valid_key(&key) => Err(invalid(vec![Violation::new(
+            BODY_KEY,
+            "The idempotency key must be 1 to 128 characters from A-Z, a-z, 0-9, '.', '_', ':' and '-'.",
+        )])),
+        key => Ok(key),
+    }
+}
+
+fn valid_key(key: &str) -> bool {
+    (1..=128).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn invalid(violations: Vec<Violation>) -> Failure {
+    Failure::new(ErrorCode::ValidationFailed, "The given data was invalid.")
+        .with_violations(violations)
+}
+
+/// The answer for a key another call holds.
+fn replay(row: IdempotencyRow, hash: &str, key: &str) -> Result<Result<Value, Failure>, Failure> {
+    match row {
+        // Never released, replaced or pruned, even after its TTL or a dropped call: a crash after
+        // `run` may have committed the mutation (spec, Idempotency "Crash"; RS-010).
+        IdempotencyRow::Processing => Err(Failure::new(
+            ErrorCode::Conflict,
+            format!(
+                "The idempotency key \"{key}\" is still processing. Retry later; if the first call crashed, use a new key."
+            ),
+        )
+        .with_retryable(true)),
+        IdempotencyRow::Completed {
+            request_hash,
+            outcome,
+        } if request_hash == hash => Ok(match outcome {
+            StoredOutcome::Success(data) => Ok(data),
+            StoredOutcome::Failure(failure) => Err(failure),
+        }),
+        IdempotencyRow::Completed { .. } => Err(Failure::new(
+            ErrorCode::Conflict,
+            format!("The idempotency key \"{key}\" was already used with a different request."),
+        )),
+    }
+}
+
+/// A surface or `authorize` deny: audited, as PHP audits gate and authorize denies.
+fn denied<U>(
+    cx: &Invocation<U>,
+    actor_type: &str,
+    actor_id: &str,
+    failure: Failure,
+) -> Result<Invoked, Failure> {
+    let outcome = Err(failure);
+    audit(cx, actor_type, actor_id, &outcome, false);
+    outcome.map(|data| Invoked {
+        data,
+        idempotent_replay: false,
+    })
+}
+
+/// One structured line per invocation that ran `run`, replayed a stored outcome, or was denied
+/// on its surface or by `authorize`. Like PHP, other early exits write none: an unknown name,
+/// a key, schema or deserialize failure, a failed claim, and a lost claim answered with
+/// `conflict`.
+fn audit<U>(
+    cx: &Invocation<U>,
+    actor_type: &str,
+    actor_id: &str,
+    outcome: &Result<Value, Failure>,
+    idempotent_replay: bool,
+) {
+    let result = match outcome {
+        Ok(_) => "success",
+        Err(failure) => failure.code.as_str(),
+    };
+    tracing::info!(
+        target: "capabilities::audit",
+        capability = cx.capability(),
+        caller = cx.caller().as_str(),
+        actor_type,
+        actor_id,
+        result,
+        idempotent_replay,
+        "capability invoked"
+    );
+}

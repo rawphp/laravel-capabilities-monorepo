@@ -1,4 +1,4 @@
-# Monorepo unit suites (PHP core + messaging + AI, Go CLI) with the 95% coverage floor.
+# Monorepo unit suites (PHP core + messaging + AI, Go CLI, Rust crate) with the 95% coverage floor.
 # Unit-only: no feature/DB services, no Redis, no full app boot.
 # Reusable via workflow_call so split-packages can gate mirrors on green tests.
 
@@ -120,3 +120,39 @@ jobs:
       # go test with a coverage profile; fails if the module total is below 95% (AGENTS.md).
       - name: go test + coverage floor (scripts/coverage.sh)
         run: bash scripts/coverage.sh
+
+  rust:
+    name: Rust unit + coverage (laravel-capabilities-rust)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/laravel-capabilities-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Pinned: the trybuild compile-fail fixture (tests/ui/*.stderr) records rustc's exact
+      # diagnostic text, which can change between releases. Bump it with the .stderr files.
+      - name: Setup Rust 1.100.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test
+
+      # Line coverage of the crate; fails below 95% (AGENTS.md). No exclusions.
+      - name: cargo llvm-cov (coverage floor)
+        run: cargo llvm-cov --fail-under-lines 95

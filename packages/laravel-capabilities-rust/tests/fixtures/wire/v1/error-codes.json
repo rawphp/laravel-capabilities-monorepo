@@ -1,0 +1,102 @@
+{
+    "validation_failed": {
+        "http_status": 422,
+        "cli_exit": 2,
+        "retryable": false
+    },
+    "unauthenticated": {
+        "http_status": 401,
+        "cli_exit": 3,
+        "retryable": false
+    },
+    "forbidden": {
+        "http_status": 403,
+        "cli_exit": 3,
+        "retryable": false
+    },
+    "self_delete": {
+        "http_status": 403,
+        "cli_exit": 3,
+        "retryable": false
+    },
+    "approval_required": {
+        "http_status": 202,
+        "cli_exit": 4,
+        "retryable": false
+    },
+    "domain_error": {
+        "http_status": 422,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "confirmation_failed": {
+        "http_status": 422,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "rate_limited": {
+        "http_status": 429,
+        "cli_exit": 6,
+        "retryable": true
+    },
+    "conflict": {
+        "http_status": 409,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "last_super_admin": {
+        "http_status": 409,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "not_found": {
+        "http_status": 404,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "not_configured": {
+        "http_status": 501,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "not_supported": {
+        "http_status": 501,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "output_invalid": {
+        "http_status": 500,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "internal": {
+        "http_status": 500,
+        "cli_exit": 1,
+        "retryable": true
+    },
+    "audit_failed": {
+        "http_status": 500,
+        "cli_exit": 1,
+        "retryable": false
+    },
+    "not_runnable": {
+        "http_status": 500,
+        "cli_exit": 1,
+        "retryable": false
+    },
+    "gone": {
+        "http_status": 410,
+        "cli_exit": 5,
+        "retryable": false
+    },
+    "capability_not_in_profile": {
+        "http_status": 403,
+        "cli_exit": 3,
+        "retryable": false
+    },
+    "expired": {
+        "http_status": 410,
+        "cli_exit": 5,
+        "retryable": false
+    }
+}

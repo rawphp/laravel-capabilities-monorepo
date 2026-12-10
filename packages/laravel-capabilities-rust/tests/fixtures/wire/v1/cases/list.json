@@ -1,0 +1,49 @@
+{
+  "name": "list",
+  "reason": "A cli token is listed as caller cli and sees every capability exposed to cli.",
+  "given": {
+    "tokens": {
+      "a": {
+        "user": 1,
+        "caller": "cli"
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/capabilities",
+        "token": "a"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "capabilities": [
+              {
+                "name": "ref-echo"
+              },
+              {
+                "name": "ref-create"
+              },
+              {
+                "name": "ref-forbidden"
+              },
+              {
+                "name": "ref-domain-error"
+              },
+              {
+                "name": "ref-bad-output"
+              }
+            ]
+          },
+          "meta": {
+            "caller": "cli"
+          }
+        }
+      }
+    }
+  ]
+}

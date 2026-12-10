@@ -46,12 +46,13 @@ class SyncWireFixturesTest(unittest.TestCase):
             code = sync.main(list(args))
         return code, out.getvalue(), err.getvalue()
 
-    def test_consumers_are_the_php_core_and_go_cli_copies(self):
+    def test_consumers_are_the_php_core_go_cli_and_rust_crate_copies(self):
         self.assertEqual(
             [str(c) for c in sync.CONSUMERS],
             [
                 "packages/laravel-capabilities/tests/Fixtures/wire/v1",
                 "packages/capabilities-cli/internal/api/testdata/wire/v1",
+                "packages/laravel-capabilities-rust/tests/fixtures/wire/v1",
             ],
         )
 
@@ -76,7 +77,7 @@ class SyncWireFixturesTest(unittest.TestCase):
             sync.sync(root)
             code, out, _ = self._run("--check", "--root", str(root))
             self.assertEqual(code, 0)
-            self.assertIn("2 copies match", out)
+            self.assertIn("3 copies match", out)
 
     def test_check_fails_when_a_copy_differs(self):
         with tempfile.TemporaryDirectory() as td:
