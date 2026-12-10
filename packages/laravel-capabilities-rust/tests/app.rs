@@ -139,6 +139,14 @@ impl Capability<User> for OpsCount {
 
 /// An app whose provider stores tokens and idempotency rows on `db` and finds users 1 and 2.
 fn sql_app(dialect: Dialect) -> (Application, Arc<Probe>, Arc<FakeDb>, Arc<FakeUsers>) {
+    sql_app_with(dialect, &[])
+}
+
+/// [`sql_app`] with `env` in place of the default env.
+fn sql_app_with(
+    dialect: Dialect,
+    env: &[(&str, &str)],
+) -> (Application, Arc<Probe>, Arc<FakeDb>, Arc<FakeUsers>) {
     let probe = Arc::new(Probe::default());
     let db = FakeDb::new(dialect);
     let users = FakeUsers::with(&[1, 2]);
@@ -151,12 +159,20 @@ fn sql_app(dialect: Dialect) -> (Application, Arc<Probe>, Arc<FakeDb>, Arc<FakeU
             users.clone() as Arc<dyn UserLoader<User>>,
         );
     let app = Application::configure()
-        .replace_env(Env::default())
+        .replace_env(env.iter().copied().collect::<Env>())
         .with_providers(|providers| {
             providers.add(provider);
         })
         .create();
     (app, probe, db, users)
+}
+
+/// The wall clock in unix seconds, as the token command reads it.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs() as i64
 }
 
 /// An app with the provider and no `sql`: in-memory tokens and idempotency rows.
@@ -213,14 +229,18 @@ async fn capabilities_token_prints_a_new_token_once_and_stores_only_its_hash() {
 async fn capabilities_token_takes_an_http_caller_and_an_expiry() {
     let (app, _, db, _) = sql_app(Dialect::Postgres);
     db.reply([Reply::Affected(1), Reply::Rows(vec![vec![int(8)]])]);
+    let before = unix_now();
     app.command("capabilities:token 2 --name=ci --caller=http --expires=90d")
         .await
         .assert_successful();
+    let after = unix_now();
     let insert = &db.sent()[0];
     assert!(insert.sql.contains("$6"), "{}", insert.sql);
     assert_eq!(insert.params[2], SqlValue::Text("http".into()));
+    let ninety_days = 90 * 86_400;
     assert!(
-        matches!(insert.params[4], SqlValue::Int(at) if at > 0),
+        matches!(insert.params[4], SqlValue::Int(at)
+            if (before + ninety_days..=after + ninety_days).contains(&at)),
         "{insert:?}"
     );
 }
@@ -383,14 +403,27 @@ async fn capabilities_run_invokes_through_the_bus_as_artisan_and_prints_the_data
 }
 
 #[tokio::test]
-async fn capabilities_run_takes_an_idempotency_key_into_the_shared_store() {
-    let (app, probe, db, _) = sql_app(Dialect::Sqlite);
+async fn capabilities_run_goes_through_the_apps_bus_so_its_config_applies() {
+    // The app turns artisan off: the command reaches the same bus as HTTP, which refuses it.
+    let (app, probe, db, _) = sql_app_with(Dialect::Sqlite, &[("CAPABILITIES_SURFACES", "http")]);
+    app.command(r#"capabilities:run ops-count --user=1 --input='{"name":"a"}'"#)
+        .await
+        .assert_exit_code(3)
+        .assert_error_output_contains("forbidden: ")
+        .assert_error_output_contains("artisan");
+    assert_eq!(probe.runs("ops-count"), 0);
+    // The bus the command used is the container's: it keeps idempotency rows on the app's Db.
+    let bus = app.resolve::<CapabilityBus<User>>().await;
     db.reply([Reply::Affected(1), Reply::Affected(1)]);
-    app.command(
-        r#"capabilities:run ops-count --user=1 --input='{"name":"a"}' --idempotency-key=k-1"#,
+    bus.invoke_value(
+        "ref-create",
+        user(1),
+        Caller::Http,
+        create_body(),
+        Some("k-1"),
     )
     .await
-    .assert_successful();
+    .expect("ref-create runs on http");
     let sent = db.sent();
     assert!(
         sent[0]
@@ -400,12 +433,22 @@ async fn capabilities_run_takes_an_idempotency_key_into_the_shared_store() {
         sent[0].sql
     );
     assert_eq!(sent[0].params[3], SqlValue::Text("k-1".into()));
-    assert!(
-        sent[1]
-            .sql
-            .starts_with("UPDATE capability_idempotency SET status = 'completed'")
-    );
-    assert_eq!(probe.runs("ops-count"), 1);
+}
+
+#[tokio::test]
+async fn capabilities_run_requires_input_and_takes_no_idempotency_key() {
+    let (app, probe, _, _) = sql_app(Dialect::Sqlite);
+    app.command("capabilities:run ops-count --user=1")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("--input");
+    app.command(
+        r#"capabilities:run ops-count --user=1 --input='{"name":"a"}' --idempotency-key=k-1"#,
+    )
+    .await
+    .assert_failed()
+    .assert_error_output_contains("--idempotency-key");
+    assert_eq!(probe.total_runs(), 0);
 }
 
 #[tokio::test]
@@ -427,7 +470,7 @@ async fn capabilities_run_exits_with_the_failure_cli_code() {
         .assert_error_output_contains("validation_failed: ")
         .assert_error_output_contains("name");
     // An unknown capability: not_found, exit 5.
-    app.command("capabilities:run nope --user=1")
+    app.command("capabilities:run nope --user=1 --input={}")
         .await
         .assert_exit_code(5)
         .assert_error_output_contains("not_found: ");
@@ -550,9 +593,10 @@ async fn the_sql_provider_resolves_bearer_tokens_from_the_table() {
 }
 
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
-#[test]
-fn the_migrations_create_the_token_and_idempotency_tables() {
-    let listed = format!("{:?}", laravel_capabilities::migrations());
+#[tokio::test]
+async fn the_provider_adds_the_token_and_idempotency_migrations_to_the_app() {
+    let (app, _, _, _) = sql_app(Dialect::Sqlite);
+    let listed = format!("{:?}", app.resolve::<laravel::db::Migrations>().await);
     assert!(
         listed.contains("create_capability_tokens_table"),
         "{listed}"

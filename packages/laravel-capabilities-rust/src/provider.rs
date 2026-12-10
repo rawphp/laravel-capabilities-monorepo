@@ -27,7 +27,8 @@ use crate::sql::{Db, SqlIdempotencyStore, SqlTokenResolver, UserLoader};
 /// `Application::with_providers`; its `register` hook adds the nine routes to the `api` group
 /// when the `http` or `cli` surface is on, and its `boot` hook fails on a bad config or
 /// capability. Idempotency rows live in this process's memory unless the app passes its own
-/// store, and `mount` logs a warning when it does not: a retry that reaches another server or a
+/// store, and `mount` logs a warning when it does not (the warning is about idempotency only;
+/// the token commands and `capabilities:run` also need [`sql`](Self::sql)): a retry that reaches another server or a
 /// restarted one runs the capability again. Tokens are resolved by
 /// [`in_memory_tokens`](Self::in_memory_tokens), where the app issues them, unless the app passes
 /// its own resolver. [`sql`](Self::sql) puts both on the database.
@@ -138,10 +139,7 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         config: &CapabilitiesConfig,
         routing: &mut Routing,
     ) -> Result<(), BootError> {
-        let mount = self.mount(config)?;
-        if !mount.routes.is_empty() {
-            routing.api(move |router| mount.register(router));
-        }
+        self.mount(config)?.add_routes(routing);
         Ok(())
     }
 
@@ -175,9 +173,7 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         app.schedule().command("capabilities:prune").daily();
         #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
         app.migrations().add(crate::migrations());
-        if !mount.routes.is_empty() {
-            app.routing().api(move |router| mount.register(router));
-        }
+        mount.add_routes(app.routing());
         *self.boot_error.lock().unwrap() = None;
     }
 
@@ -231,6 +227,14 @@ impl<U: Actor> Mount<U> {
     /// Add the routes to `router`.
     pub fn register(&self, router: &mut Router) {
         bridge::register(router, &self.api, &self.routes);
+    }
+
+    /// Add a route file to the `api` group that registers the routes; none when there are no
+    /// routes.
+    fn add_routes(self, routing: &mut Routing) {
+        if !self.routes.is_empty() {
+            routing.api(move |router| self.register(router));
+        }
     }
 }
 

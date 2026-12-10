@@ -3854,7 +3854,7 @@ def build_catalog() -> list[FileSpec]:
             ("capabilities_token_two_issues_print_two_different_tokens", "RS-013"),
             ("capabilities_token_rejects_a_caller_other_than_cli_or_http", "RS-013"),
             ("an_app_serves_invoke_through_its_router_and_runs_the_capability_once", "RS-015"),
-            ("capabilities_run_takes_an_idempotency_key_into_the_shared_store", "RS-015"),
+            ("capabilities_run_goes_through_the_apps_bus_so_its_config_applies", "RS-015"),
         ],
     }
     for relpath, rows in rust_rows.items():

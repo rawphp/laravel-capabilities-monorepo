@@ -19,7 +19,8 @@ use crate::idempotency::IdempotencyStore;
 use crate::sql::{Db, IssuedToken, SqlTokens, TokenError, UserLoader};
 use crate::surface::Caller;
 
-/// What a command needs that is not `laravel::Error`: a message for stderr.
+/// The error a token command, or `capabilities:run`, gives when the app did not call
+/// `CapabilitiesServiceProvider::sql`: they need its token table or its user loader.
 pub(crate) const NO_SQL: &str = "This app has no token table or user loader: pass them with \
      `CapabilitiesServiceProvider::sql(db, users)`.";
 
@@ -54,7 +55,6 @@ pub(crate) trait Backend: Send + Sync {
         name: &'a str,
         user_id: &'a str,
         input: Value,
-        idempotency_key: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, RunError>>;
 
     fn prune(&self) -> BoxFuture<'_, Result<usize, StoreError>>;
@@ -82,13 +82,7 @@ impl<U: Actor> ProviderBackend<U> {
         Ok(SqlTokens::new(db, users))
     }
 
-    async fn invoke(
-        &self,
-        name: &str,
-        user_id: &str,
-        input: Value,
-        idempotency_key: Option<&str>,
-    ) -> Result<Value, RunError> {
+    async fn invoke(&self, name: &str, user_id: &str, input: Value) -> Result<Value, RunError> {
         let (_, users) = self
             .sql
             .as_ref()
@@ -99,7 +93,7 @@ impl<U: Actor> ProviderBackend<U> {
             .map_err(|error| RunError::Setup(error.to_string()))?
             .ok_or_else(|| RunError::Setup(TokenError::UnknownUser(user_id.into()).to_string()))?;
         self.bus
-            .invoke_value(name, user, Caller::Artisan, input, idempotency_key)
+            .invoke_value(name, user, Caller::Artisan, input, None)
             .await
             .map(|invoked| invoked.data)
             .map_err(RunError::Failed)
@@ -149,9 +143,8 @@ impl<U: Actor> Backend for ProviderBackend<U> {
         name: &'a str,
         user_id: &'a str,
         input: Value,
-        idempotency_key: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, RunError>> {
-        Box::pin(self.invoke(name, user_id, input, idempotency_key))
+        Box::pin(self.invoke(name, user_id, input))
     }
 
     fn prune(&self) -> BoxFuture<'_, Result<usize, StoreError>> {
@@ -183,7 +176,7 @@ pub(crate) struct TokenCommand {
     #[arg(long)]
     expires: Option<String>,
     /// Revoke the token with this id instead of issuing one.
-    #[arg(long, conflicts_with_all = ["user_id", "name", "expires"])]
+    #[arg(long, conflicts_with_all = ["user_id", "name", "caller", "expires"])]
     revoke: Option<i64>,
 }
 
@@ -234,8 +227,9 @@ impl ListCommand {
 /// Invoke a capability through the bus as a user, on the artisan surface.
 ///
 /// The output data is printed as JSON on stdout. A failure is printed on stderr and sets the
-/// exit status: 2 invalid input, 3 forbidden, 5 not found, conflict or a domain error, 1
-/// anything else.
+/// exit status of the failure's code, as the Go CLI uses it: 2 invalid input, 3 unauthenticated
+/// or forbidden, 4 approval required, 5 a domain error, not found, conflict, invalid output or
+/// a capability that is not configured or not supported, 6 rate limited, 1 anything else.
 #[derive(clap::Parser)]
 #[command(name = "capabilities:run")]
 pub(crate) struct RunCommand {
@@ -245,11 +239,8 @@ pub(crate) struct RunCommand {
     #[arg(long)]
     user: String,
     /// The input, as a JSON object.
-    #[arg(long, default_value = "{}")]
-    input: String,
-    /// An idempotency key for a mutating capability.
     #[arg(long)]
-    idempotency_key: Option<String>,
+    input: String,
 }
 
 /// The exit status for input that is not JSON, the same as `validation_failed`.
@@ -269,14 +260,7 @@ impl RunCommand {
                 return Ok(INVALID_INPUT);
             }
         };
-        let ran = backend
-            .run(
-                &self.name,
-                &self.user,
-                input,
-                self.idempotency_key.as_deref(),
-            )
-            .await;
+        let ran = backend.run(&self.name, &self.user, input).await;
         match ran {
             Ok(data) => {
                 console.line(data.to_string());

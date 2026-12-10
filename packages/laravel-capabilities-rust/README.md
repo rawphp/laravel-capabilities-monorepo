@@ -22,6 +22,8 @@ Tokens and idempotency claims live in the app's SQL database. These dialects are
 
 MySQL has no conditional upsert, so on MySQL and MariaDB the idempotency claim is two statements, each atomic on its own. An `INSERT IGNORE` claims a new key. When the key already has a row, an `UPDATE` takes it over only if that row is completed and expired. PostgreSQL and SQLite claim with a single `INSERT … ON CONFLICT DO UPDATE … WHERE`.
 
+The idempotency identity (actor type, actor id, capability and key) compares byte for byte on every dialect, so keys that differ only in case are different keys. On MySQL and MariaDB the `capability_idempotency` table is created as `utf8mb4` with the binary `utf8mb4_bin` collation for this, and its stored outcome is a `LONGTEXT`.
+
 ## Install
 
 ### 1. Add the crate
@@ -76,8 +78,9 @@ Application::configure()
   }
   ```
 
-- `User` implements `laravel_capabilities::Actor`, which needs `fn actor_id(&self) -> String`. The idempotency key's scope is that id.
-- If you leave out `.sql(..)`, tokens and idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it.
+- `User` implements `laravel_capabilities::Actor`, which needs `fn actor_id(&self) -> String`. The idempotency key's scope is that id. With `.sql(..)` it must fit 128 characters, and so must each capability name; a keyed call that does not fit fails with `internal`.
+- `.sql(..)` replaces any `.tokens(..)` or `.idempotency(..)` passed before it. One passed after it wins.
+- If you leave out `.sql(..)`, idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it. Without `.sql(..)`, `capabilities:token` and `capabilities:run` also refuse to run, because they need its token table and user loader.
 
 The provider:
 
@@ -85,7 +88,7 @@ The provider:
 - puts `CapabilityBus<User>` in the container;
 - registers the `capabilities:*` commands;
 - schedules `capabilities:prune` daily;
-- registers the migrations below.
+- with a database feature, registers the migrations below.
 
 Boot fails on a duplicate, malformed or reserved capability name (`health`, `auth`, `approvals`). It also fails on an unknown surface in config.
 
@@ -111,10 +114,10 @@ laravel capabilities:token 1 --name=laptop --caller=cli --expires=90d
 - `--expires` takes days or hours (`90d`, `12h`). Without it the token never expires.
 - `laravel capabilities:token --revoke <id>` deletes the token's row.
 
-Log the Go CLI in with the token. It checks the token against `GET /capabilities`:
+Log the Go CLI in with the token. The CLI adds `/capabilities` to the base URL itself, so the base URL is your app's URL plus the `api` group's prefix (`/api` by default), and the CLI needs `CAPABILITIES_PREFIX` left at `capabilities`. The CLI checks the token against `GET /capabilities`:
 
 ```sh
-capabilities auth login --token <token>
+capabilities auth login --base-url https://app.example.com/api --token <token>
 capabilities catalog
 capabilities run create-invoice --input '{"customer_id":1,"amount_cents":500}'
 ```
@@ -149,7 +152,7 @@ Then add one line to the Skills list in your app's `AGENTS.md`:
 |---|---|
 | `laravel capabilities:token <user-id> --name=<n> [--caller=cli\|http] [--expires=90d]` | Issue a token, printed once. `--revoke <id>` deletes one |
 | `laravel capabilities:list` | Each capability with its effective surfaces and whether it mutates |
-| `laravel capabilities:run <name> --user=<id> --input='<json>' [--idempotency-key=<key>]` | Invoke through the bus with caller `artisan`. The output data is printed as JSON. Exit status: 2 invalid input, 3 forbidden, 5 not found, conflict or domain error, 1 anything else |
+| `laravel capabilities:run <name> --user=<id> --input='<json>'` | Invoke through the bus with caller `artisan`. The output data is printed as JSON. Exit status is the failure code's CLI exit: 2 invalid input; 3 unauthenticated or forbidden; 4 approval required; 5 domain error, not found, conflict, invalid output, not configured or not supported; 6 rate limited; 1 anything else |
 | `laravel capabilities:prune` | Delete expired completed idempotency rows. Scheduled daily; it never deletes a `processing` row |
 
 ## Idempotency and stuck keys
