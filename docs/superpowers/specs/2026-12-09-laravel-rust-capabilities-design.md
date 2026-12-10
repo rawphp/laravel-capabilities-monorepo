@@ -305,7 +305,7 @@ Nothing before `run` calls `run` on failure. The order up to validation matches 
 v1 ships what the CLI's `--token` login needs and nothing more:
 
 - Migration `capability_tokens`: `id`, `user_id` (the app's user key, no foreign key declared), `name`, `caller`, `token_hash` (SHA-256 hex, unique), `expires_at` (null means no expiry), `created_at`.
-- Trait `TokenResolver<U>`: bearer token in, `(U, Caller)` or nothing out. The SQL implementation hashes the token, loads the row, rejects expired rows and unknown `caller` values, and loads the user. A token whose user row no longer exists is `unauthenticated`. Tests use an in-memory implementation. The plan settles the trait bound for loading `U` by key.
+- Trait `TokenResolver<U>`: bearer token in, `(U, Caller)` or nothing out. The SQL implementation hashes the token, loads the row, rejects expired rows and unknown `caller` values, and loads the user. A token whose user row no longer exists is `unauthenticated`. Tests use an in-memory implementation. `resolve` is a read with no side effects, called once per request; HTTP invoke calls it before it reads the body. The plan settles the trait bound for loading `U` by key.
 - The crate does not implement Laravel for Rust's `RequestGuard` and does not use `Authenticate::via`. That middleware answers a failed login with Laravel's own 401 body, and the CLI needs the `unauthenticated` envelope (401, exit 3). `Api::handle` calls `TokenResolver` itself.
 - `laravel capabilities:token <user-id> --name=<n> [--caller=cli|http] [--expires=90d]` draws 32 bytes from the OS CSPRNG, prints the token once, and stores only the hash. Any other `--caller` value is an error. `laravel capabilities:token --revoke <id>` deletes the row.
 - `POST /capabilities/auth/token`, `POST /auth/device` and `GET /auth/callback` return a `not_found` envelope telling the user to run `capabilities auth login --token`. This is a Rust unit test, not a shared fixture, because PHP implements these routes.
@@ -320,6 +320,7 @@ Same split as PHP (`HttpRequestContext` → controller → `HttpResponse`, then 
 - A small bridge module converts Laravel for Rust requests to `ApiRequest`, converts `ApiResponse` back, and registers the nine PHP routes under the configured prefix in the `api` group. The approval routes return a `not_found` envelope until phase 3.
 - Every route requires a token except the three auth stubs. `health` requires a token, matching PHP's default (`health_public = false`).
 - `GET /capabilities?include_schemas=1` and `?include=schemas` are supported, as in PHP's `CapabilityController::list`.
+- The bridge reads a body as PHP's `IlluminateHttpBridge` does. A body that looks like JSON (a content type that names JSON, or text that opens with `{` or `[`) is decoded; any other body is its form or multipart fields, without files. A body that looks like JSON but does not parse is, on invoke only, `validation_failed` "Malformed JSON body." with the violation `body` / `invalid_json`, after the token check and before the name lookup, as in `CapabilityController::invoke`. The bridge asks the API to authorize the request before it reads the body, then hands the API the parsed body or a malformed-body marker with the resolved token, so the API builds this envelope like any other and the token is resolved once. Only invoke reads the body, and only once the token is known good; the other routes never load it. A body over a limit, or a form the framework cannot read, is then the framework's own answer.
 
 ### Config
 
@@ -328,7 +329,7 @@ Same split as PHP (`HttpRequestContext` → controller → `HttpResponse`, then 
 pub struct CapabilitiesConfig {
     #[env("CAPABILITIES_PREFIX", default = "capabilities")]
     pub prefix: String,
-    #[env("CAPABILITIES_SURFACES", default = "http,cli,artisan", separator = ",")]
+    #[env("CAPABILITIES_SURFACES", separator = ",", default = vec!["http".to_owned(), "cli".to_owned(), "artisan".to_owned()])]
     pub surfaces: Vec<String>,
     #[env("CAPABILITIES_VALIDATE_OUTPUT", default = true)]
     pub validate_output: bool,
@@ -356,7 +357,7 @@ The crate ships `skills/laravel-capabilities/SKILL.md`. The install guide says t
 
 ## Testing
 
-The monorepo policy applies to the crate as written: unit tests only, no database, no booted app, at least 95% line coverage.
+The monorepo policy applies to the crate as written: unit tests only, no database, no booted app, at least 95% line coverage. The one exception, which `AGENTS.md` names, is `tests/app.rs`: it boots an in-process `laravel::Application` through `laravel::testing` (no server, network or SQL) to run the provider's `register`/`boot` hooks and its compiled routes, which laravel-rust exposes no other way.
 
 | What | How |
 |---|---|
