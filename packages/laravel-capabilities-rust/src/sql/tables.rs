@@ -151,6 +151,60 @@ mod tests {
     }
 
     #[test]
+    fn each_table_has_every_column_the_stores_use_on_every_dialect() {
+        let tables: [(&str, fn(&mut Blueprint), &[&str]); 2] = [
+            (
+                TOKENS,
+                tokens,
+                &[
+                    "id",
+                    "user_id",
+                    "name",
+                    "caller",
+                    "token_hash",
+                    "expires_at",
+                    "created_at",
+                ],
+            ),
+            (
+                IDEMPOTENCY,
+                idempotency,
+                &[
+                    "id",
+                    "actor_type",
+                    "actor_id",
+                    "capability",
+                    "idempotency_key",
+                    "status",
+                    "request_hash",
+                    "outcome",
+                    "expires_at",
+                    "created_at",
+                ],
+            ),
+        ];
+        for url in DIALECTS {
+            for (name, define, columns) in tables {
+                let sql = ddl(url, name, define).replace(['`', '"'], "");
+                let create = sql.lines().next().unwrap_or_default();
+                let body = create
+                    .split_once(&format!("create table {name} ("))
+                    .map(|(_, body)| body)
+                    .unwrap_or_else(|| panic!("{url}: no create table {name} in {sql}"));
+                let declared: Vec<&str> = body.split(", ").map(str::trim_start).collect();
+                for column in columns {
+                    assert!(
+                        declared
+                            .iter()
+                            .any(|definition| definition.starts_with(&format!("{column} "))),
+                        "{url}: {name}.{column} in {create}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn each_dialect_makes_the_identity_and_the_token_hash_unique() {
         for url in DIALECTS {
             let idempotency = ddl(url, IDEMPOTENCY, idempotency).replace(['`', '"'], "");
