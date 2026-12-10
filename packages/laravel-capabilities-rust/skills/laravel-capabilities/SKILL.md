@@ -1,0 +1,95 @@
+---
+name: laravel-capabilities
+description: How to write and call capabilities in a Laravel for Rust app with the laravel-capabilities crate. Use when adding, changing or invoking a capability, when a handler changes state that a capability also changes, or when wiring a capability's authorization.
+---
+
+# Laravel Capabilities (Rust)
+
+A capability is one product operation, such as creating an invoice. It is defined once, with an input type, an output type, `authorize` and `run`, and registered on `CapabilitiesServiceProvider`. The HTTP capability API, the Go `capabilities` CLI, `laravel capabilities:run` and in-process code all reach it through one pipeline: surface check, schema validation, `authorize`, idempotency claim, `run`, output validation.
+
+## Rules
+
+1. **One file per capability in `src/capabilities/`.** Once there are more than a handful, group them by domain (`src/capabilities/invoices/create.rs`, `src/capabilities/invoices/void.rs`). Register each one with `.add(...)` on the provider in `src/app.rs`; there is no auto-discovery.
+2. **Domain logic goes in `src/actions/`, and `run()` calls it.** A capability's `run` maps its input to an action call and the action's result to its output. It holds no business rules of its own.
+3. **One write path.** A handler that changes the same state as a capability resolves `CapabilityBus<User>` from the container and calls `invoke`. It does not call the action directly. Calling the action would skip authorization, validation and idempotency, and leave two ways to make the same change.
+4. **Authorization uses the app's `#[policy]` types, from inside `authorize`.** Do not check permissions in the handler before invoking, and do not re-check them in `run`. `authorize` has no default, so a capability without one does not compile.
+5. **A handler passes its own `Caller` and never reads `X-Capabilities-Caller`.** The caller comes from the token or from server code: `Caller::Http` from a web handler, `Caller::Artisan` from a command. Never build a `Caller` from a request header, a query parameter or a body field. A client's claim must never choose its own caller.
+
+## Writing a capability
+
+```rust
+// src/capabilities/invoices/create.rs
+use laravel_capabilities::prelude::*;
+
+use crate::actions;
+use crate::models::User;
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    #[schemars(range(min = 1))]
+    pub customer_id: i64,
+    #[schemars(range(min = 1))]
+    pub amount_cents: i64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Output {
+    pub invoice_id: i64,
+}
+
+pub struct CreateInvoice;
+
+impl Capability<User> for CreateInvoice {
+    const NAME: &'static str = "create-invoice";
+    const DESCRIPTION: &'static str = "Create an invoice for a customer.";
+    type Input = Input;
+    type Output = Output;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::HTTP | Surfaces::CLI
+    }
+
+    async fn authorize(&self, cx: &Invocation<User>, input: &Input) -> Decision {
+        // Ask the app's #[policy] type; a bool converts into a Decision.
+        actions::invoices::can_create(cx.user(), input.customer_id).await.into()
+    }
+
+    async fn run(&self, cx: &Invocation<User>, input: Input) -> Result<Output, DomainError> {
+        let invoice = actions::invoices::create(cx.user(), input.customer_id, input.amount_cents).await?;
+        Ok(Output { invoice_id: invoice.id })
+    }
+}
+```
+
+- `NAME` matches `[a-z0-9][a-z0-9-]*`. `health`, `auth` and `approvals` are reserved. Boot fails on a duplicate or bad name.
+- `surfaces()` defaults to every surface (`http`, `cli`, `artisan`). The app's `CAPABILITIES_SURFACES` can only narrow it.
+- `mutates()` defaults to `true`. Return `false` from a read-only capability; it then takes no idempotency key.
+- `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict`. Any other failure is the pipeline's job, not `run`'s.
+
+## Invoking from a handler
+
+```rust
+use std::sync::Arc;
+
+use laravel::container::Inject;
+use laravel_capabilities::{Caller, CapabilityBus};
+
+use crate::capabilities::invoices::{CreateInvoice, Input};
+
+async fn store(bus: Inject<CapabilityBus<User>>, user: Arc<User>, input: Input) -> laravel::Result<String> {
+    // The caller is this handler's own: never read X-Capabilities-Caller.
+    let invoked = bus
+        .invoke::<CreateInvoice>(user, Caller::Http, &input, None)
+        .await
+        .map_err(|failure| laravel::Error::msg(failure.to_string()))?;
+    Ok(invoked.data.to_string())
+}
+```
+
+The bus serializes the typed input and runs the same schema validation, `authorize` and idempotency as HTTP. Pass an idempotency key as the last argument when a retry of the same request must not run twice.
+
+## Checking
+
+- `laravel capabilities:list` prints each capability with its effective surfaces and whether it mutates.
+- `laravel capabilities:run create-invoice --user=1 --input='{"customer_id":1,"amount_cents":500}'` invokes it as `artisan` through the bus.
