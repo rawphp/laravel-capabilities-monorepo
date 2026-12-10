@@ -4,7 +4,7 @@
 //!
 //! Every route is served by a [`RouteHandler`], which hands the request to [`Api::handle`]. The
 //! API authenticates the bearer token itself, so a missing or bad token is the `unauthenticated`
-//! envelope and never a framework 401.
+//! envelope and never a framework 401. Only the invoke route reads the body.
 
 use std::sync::Arc;
 
@@ -184,6 +184,15 @@ fn with_headers(mut api_request: ApiRequest, request: &Request) -> ApiRequest {
 /// and every UTF-8 header is copied. HEAD is GET, as the router serves it. A JSON object or list
 /// or the form fields are the body; anything else is none, which the API reads as `{}`.
 pub fn to_api_request(request: &Request, segments: usize) -> ApiRequest {
+    let api_request = without_body(request, segments);
+    match request_body(request) {
+        RequestBody::Json(body) => api_request.with_body(body),
+        RequestBody::None | RequestBody::Malformed => api_request,
+    }
+}
+
+/// [`to_api_request`] without a body.
+fn without_body(request: &Request, segments: usize) -> ApiRequest {
     let mut path = api_path(request, segments);
     if let Some(query) = request.uri().query() {
         path = format!("{path}?{query}");
@@ -193,11 +202,7 @@ pub fn to_api_request(request: &Request, segments: usize) -> ApiRequest {
     } else {
         request.method().clone()
     };
-    let api_request = with_headers(ApiRequest::new(method.as_str(), path), request);
-    match request_body(request) {
-        RequestBody::Json(body) => api_request.with_body(body),
-        RequestBody::None | RequestBody::Malformed => api_request,
-    }
+    with_headers(ApiRequest::new(method.as_str(), path), request)
 }
 
 /// The API's envelope as a JSON response with the API's status.
@@ -227,7 +232,7 @@ pub fn register<U: Actor>(router: &mut Router, api: &Arc<Api<U>>, routes: &[Brid
 }
 
 /// The handler of one route: the API, how many trailing path segments it reads, and whether it
-/// is the invoke route, the one route that answers a malformed body.
+/// is the invoke route, the one route that reads the body.
 pub struct RouteHandler<U> {
     api: Arc<Api<U>>,
     segments: usize,
@@ -245,41 +250,63 @@ impl<U> Clone for RouteHandler<U> {
 }
 
 impl<U: Actor> RouteHandler<U> {
-    /// Load the body under the app's limits and answer with the API. A body over a limit, or one
-    /// the framework cannot read other than as JSON, is the framework's error. A body that looks
-    /// like JSON but does not parse is `validation_failed` on the invoke route, once the token is
-    /// known good, as in PHP; other routes ignore it.
+    /// Answer with the API. Only the invoke route loads the body, under the app's limits; the
+    /// other routes never read it. On invoke, a body the framework refuses (over a limit, or a
+    /// form it cannot read) is `unauthenticated` without a good token, else the framework's
+    /// error. A body that looks like JSON but does not parse is `validation_failed` once the token
+    /// is known good, as in PHP.
     pub async fn serve(self, request: RawRequest) -> Response {
         let (parts, body) = request.into_parts();
+        if !self.invoke {
+            let unread = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
+            return from_api_response(self.api.handle(without_body(&unread, self.segments)).await);
+        }
         let mut loaded = Request::from_http(HttpRequest::from_parts(parts.clone(), body));
         let malformed = match loaded.load_input().await {
             Ok(()) => request_body(&loaded) == RequestBody::Malformed,
-            Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
+            Err(error) => {
+                let unparsed_json =
+                    error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded);
                 loaded = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
+                if !unparsed_json {
+                    let probe = self.probe(&loaded).await;
+                    if probe.status != 200 {
+                        return from_api_response(probe);
+                    }
+                    return error.into_response();
+                }
                 true
             }
-            Err(error) => return error.into_response(),
         };
-        let api_request = to_api_request(&loaded, self.segments);
-        if malformed && self.invoke {
+        if malformed {
             return from_api_response(self.malformed(&loaded).await);
         }
-        from_api_response(self.api.handle(api_request).await)
+        from_api_response(
+            self.api
+                .handle(to_api_request(&loaded, self.segments))
+                .await,
+        )
     }
 
-    /// The answer to a malformed invoke body: the token check's answer when it fails, else
-    /// `validation_failed` for the named capability. The token is checked by asking the API for
-    /// `health` with the same headers, so the answer is the API's own.
-    async fn malformed(&self, request: &Request) -> ApiResponse {
+    /// The API's answer to `GET {prefix}/health` with the request's headers: the token check's
+    /// answer when the token is missing or bad, so the answer is the API's own.
+    async fn probe(&self, request: &Request) -> ApiResponse {
         let path = api_path(request, self.segments);
-        let (prefix, name) = path.rsplit_once('/').unwrap_or_default();
-        let probe = self
-            .api
+        let (prefix, _) = path.rsplit_once('/').unwrap_or_default();
+        self.api
             .handle(with_headers(
                 ApiRequest::new("GET", format!("{prefix}/health")),
                 request,
             ))
-            .await;
+            .await
+    }
+
+    /// The answer to a malformed invoke body: the token check's answer when it fails, else
+    /// `validation_failed` for the named capability.
+    async fn malformed(&self, request: &Request) -> ApiResponse {
+        let path = api_path(request, self.segments);
+        let (_, name) = path.rsplit_once('/').unwrap_or_default();
+        let probe = self.probe(request).await;
         if probe.status != 200 {
             return probe;
         }
