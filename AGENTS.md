@@ -63,11 +63,11 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 - Do **not** commit secrets except `.env.example`; do not use `git commit --no-verify`.
 - Do **not** delete or clobber `docs/spec.md` when scaffolding or refactoring.
 - Do **not** add relative links from `packages/*/README.md` or `packages/*/docs/*` into monorepo-only paths (`../../docs/…`, monorepo root README) — those break after the four-package split. Use in-package paths or absolute monorepo GitHub URLs.
-- Do **not** add feature tests, HTTP/browser tests, database-backed tests, or any suite that requires a real DB, Redis, queue worker, or full Laravel app boot for assertions. **Unit tests only** (see Testing).
+- Do **not** add feature tests, HTTP/browser tests, database-backed tests, or any suite that requires a real DB, Redis, queue worker, or full Laravel app boot for assertions. **Unit tests only** (see Testing). The one exception is the Rust crate's `tests/app.rs` (see **Zero feature tests** under Testing).
 
 ## Testing (IMPORTANT — non-negotiable)
 
-**These packages are unit-tested only.** There are **zero feature tests**. No database is required. Dependencies that touch IO, HTTP, DB, queues, peers, or time are **mocked or faked**.
+**These packages are unit-tested only.** There are **zero feature tests**. No database is required. Dependencies that touch IO, HTTP, DB, queues, peers, or time are **mocked or faked**. The one exception is the Rust crate's `tests/app.rs` (see **Zero feature tests** under Testing).
 
 ### Hard rules
 
@@ -170,7 +170,7 @@ Do **not** put package behaviour tests under monorepo-root `tests/`. Each Compos
 - **CLI language: Go** (D-016). Binary name: `capabilities`. No multi-language CLI matrix in v0.2.
 - **MCP principals** are explicit auth profiles: user_pat | integration | user_delegated (D-023) — not vague “token user.”
 - **Peer support matrix + adapter contract tests** gate releases for `laravel/ai` / `laravel/mcp` (D-011). `AdapterApi` versions the bridge. Those contract tests are still **unit tests with mocks/fakes** — not feature/DB tests (see Testing).
-- **Testing: unit only, zero feature tests, no DB required** — mock every external boundary. **≥95% coverage** is blocking. This is a monorepo policy, not a suggestion.
+- **Testing: unit only, zero feature tests, no DB required** — mock every external boundary. **≥95% coverage** is blocking. This is a monorepo policy, not a suggestion. The one exception is the Rust crate's `tests/app.rs` (see **Zero feature tests** under Testing).
 - **Roadmap (indicative):** v0.1 core bus → v0.2 Go CLI → v0.3 AI/MCP adapters → v0.4 approval/jobs/ops → v0.5+ messaging — phases are **unit-covered design targets** in-monorepo, not Packagist release labels (see `docs/spec.md` roadmap status columns + root README residuals).
 
 ## Conventions

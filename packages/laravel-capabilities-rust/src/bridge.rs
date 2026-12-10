@@ -2,9 +2,11 @@
 //! conversions from a Laravel `Request` to an [`ApiRequest`] and from an [`ApiResponse`] back to
 //! a Laravel `Response`.
 //!
-//! Every route is served by a [`RouteHandler`], which hands the request to [`Api::handle`]. The
-//! API authenticates the bearer token itself, so a missing or bad token is the `unauthenticated`
-//! envelope and never a framework 401. Only the invoke route reads the body.
+//! Every route is served by a [`RouteHandler`]. A route that reads no body hands the request to
+//! [`Api::handle`]. Invoke calls `Api::authorize` before it reads the body, then `Api::answer`
+//! with the resolved token, so a check added to `handle` alone does not cover invoke. The API
+//! authenticates the bearer token itself, so a missing or bad token is the `unauthenticated`
+//! envelope and never a framework 401.
 
 use std::sync::Arc;
 

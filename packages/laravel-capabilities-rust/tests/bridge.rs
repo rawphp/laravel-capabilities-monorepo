@@ -736,6 +736,24 @@ async fn a_malformed_json_body_is_validation_failed_and_never_runs() {
 }
 
 #[tokio::test]
+async fn a_malformed_body_is_answered_before_the_capability_is_looked_up() {
+    // As in PHP's `CapabilityController::invoke`: an unknown name with a malformed body is 422,
+    // not 404.
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    assert_malformed(
+        app.raw(
+            "/api/capabilities/no-such-cap",
+            "application/json",
+            Some(&token),
+            "{bad",
+        )
+        .await,
+        "no-such-cap",
+    );
+}
+
+#[tokio::test]
 async fn a_malformed_body_on_a_route_that_reads_no_body_is_ignored() {
     let app = app();
     let token = app.tokens.issue(user(1), "cli", None);
