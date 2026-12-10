@@ -155,7 +155,7 @@ Do **not** put package behaviour tests under monorepo-root `tests/`. Each Compos
 
 - New behaviour ships with unit tests in the **same** change.
 - Package coverage stays **≥95%** after every change (blocking).
-- Static gates (CI and `scripts/release.sh`): `composer format:test` (Pint, `pint.json`) and `composer analyse` (PHPStan); Go: `gofmt -l` under `packages/capabilities-cli`; Rust (CI only): `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` under `packages/laravel-capabilities-rust`.
+- Static gates (CI and `scripts/release.sh`): `composer format:test` (Pint, `pint.json`) and `composer analyse` (PHPStan); Go: `gofmt -l` under `packages/capabilities-cli`; Rust (CI and `scripts/release.sh`, which also runs the crate's tests and the 95% `cargo llvm-cov` floor, and refuses a rustc other than the CI Rust job's pin): `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` under `packages/laravel-capabilities-rust`.
 - Do not skip, disable, or comment out failing tests.
 - Prefer TDD: failing unit test → implement → green.
 - If a design seems to “need” a feature test or DB, redesign for injectability (interfaces + fakes) rather than weakening this policy.

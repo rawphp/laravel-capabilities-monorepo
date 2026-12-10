@@ -11,7 +11,7 @@
 # push alone is enough to trigger split; branch tip should still match the tag.
 #
 # Usage:
-#   scripts/release.sh [--dry-run] [--yes] [--skip-php] [--skip-cli]
+#   scripts/release.sh [--dry-run] [--yes] [--skip-php] [--skip-cli] [--skip-rust]
 #                      [--allow-empty-range] [--squash] [-m|--message MSG]
 #                      [patch|minor|major|vX.Y.Z]
 #
@@ -44,6 +44,18 @@
 #   3. composer test          (Pest core + messaging + AI)
 #   4. gofmt -l               (Go format, under packages/capabilities-cli)
 #   5. composer test:cli      (go test ./... under packages/capabilities-cli)
+#   Rust, in packages/laravel-capabilities-rust (the CI Rust job's commands, in order):
+#   6. cargo fmt --check
+#   7. cargo clippy --all-targets -- -D warnings
+#      cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+#   8. cargo test
+#      cargo test --features mysql,postgres,sqlite
+#   9. cargo llvm-cov --features mysql,postgres,sqlite
+#        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
+#      (coverage floor; the allowlist holds the one file CI excludes)
+#   Refused before the confirm, the --squash push and any gate unless rustc is
+#   the toolchain the CI Rust job pins
+#   (tests/ui/*.stderr records that compiler's exact diagnostics).
 #
 # Matches CI: .github/workflows/tests.yml (split is blocked until these are green).
 
@@ -53,6 +65,7 @@ DRY_RUN=0
 ASSUME_YES=0
 SKIP_PHP=0
 SKIP_CLI=0
+SKIP_RUST=0
 ALLOW_EMPTY_RANGE=0
 SQUASH=0
 SQUASH_MESSAGE=""
@@ -73,6 +86,7 @@ Options:
   --yes                Skip the interactive confirmation prompt (agent / CI path)
   --skip-php           Skip PHP gates (Pint, PHPStan, Pest) — ONLY with --dry-run
   --skip-cli           Skip composer test:cli — ONLY with --dry-run
+  --skip-rust          Skip the Rust crate's cargo gates — ONLY with --dry-run
   --allow-empty-range  Allow release when a prior tag exists and HEAD has zero
                        commits since that tag (default: hard refuse empty range)
   --squash             Fold origin/<branch>..HEAD (unpushed commits only) into
@@ -88,6 +102,16 @@ Quality gates (every real release; skip flags are dry-run only):
   3. composer test          (Pest core + messaging + AI)
   4. gofmt -l               (Go format, packages/capabilities-cli)
   5. composer test:cli      (go test ./...)
+  Rust, in packages/laravel-capabilities-rust (same as the CI Rust job):
+  6. cargo fmt --check
+  7. cargo clippy --all-targets -- -D warnings
+     cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+  8. cargo test
+     cargo test --features mysql,postgres,sqlite
+  9. cargo llvm-cov --features mysql,postgres,sqlite
+       --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
+     (needs the rustc the CI Rust job pins in .github/workflows/tests.yml,
+      cargo-llvm-cov + the llvm-tools-preview rustup component)
 
 Version argument:
   patch (default)  v0.1.0 → v0.1.1  (first release: v0.1.0)
@@ -98,7 +122,7 @@ Version argument:
 
 Examples:
   scripts/release.sh --dry-run
-  scripts/release.sh --dry-run --skip-php --skip-cli
+  scripts/release.sh --dry-run --skip-php --skip-cli --skip-rust
   scripts/release.sh minor
   scripts/release.sh --yes v0.1.0
   scripts/release.sh --yes patch
@@ -112,6 +136,7 @@ while [[ $# -gt 0 ]]; do
     --yes|-y) ASSUME_YES=1; shift ;;
     --skip-php) SKIP_PHP=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
+    --skip-rust) SKIP_RUST=1; shift ;;
     --allow-empty-range) ALLOW_EMPTY_RANGE=1; shift ;;
     --squash) SQUASH=1; shift ;;
     -m|--message)
@@ -154,6 +179,10 @@ if [[ "$SKIP_PHP" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
 fi
 if [[ "$SKIP_CLI" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
   echo "error: --skip-cli is only allowed with --dry-run (real releases must run CLI gates)" >&2
+  exit 1
+fi
+if [[ "$SKIP_RUST" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+  echo "error: --skip-rust is only allowed with --dry-run (real releases must run Rust gates)" >&2
   exit 1
 fi
 
@@ -415,6 +444,11 @@ if [[ "$SKIP_CLI" -eq 0 ]]; then
 else
   printf '    - cli: SKIPPED (--skip-cli, dry-run only)\n'
 fi
+if [[ "$SKIP_RUST" -eq 0 ]]; then
+  printf '    - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95\n'
+else
+  printf '    - rust: SKIPPED (--skip-rust, dry-run only)\n'
+fi
 printf '  after tag: split-packages.yml → package remotes + CLI GitHub Release\n'
 
 commit_count=0
@@ -446,6 +480,42 @@ fi
 if [[ "$SQUASH" -eq 1 ]]; then
   commit_count="$(git rev-list --count "${SQUASH_BASE}..HEAD")"
   printf '  unpushed commits to fold (%s..HEAD): %s\n' "$SQUASH_BASE" "$commit_count"
+fi
+
+# --- Rust toolchain preflight (before the confirm, the squash push and any gate) ---
+
+# Checks that cost nothing and refuse often (an exact rustc pin) run here, so a
+# refusal never lands after --squash has pushed the branch.
+rust_preflight() {
+  if ! command -v cargo >/dev/null; then
+    fail "cargo not found on PATH (required for laravel-capabilities-rust gates)"
+  fi
+  if [[ ! -d "$ROOT/packages/laravel-capabilities-rust" ]]; then
+    fail "packages/laravel-capabilities-rust missing"
+  fi
+  # CI pins rustc because tests/ui/*.stderr records its exact diagnostics, so
+  # another compiler can fail (or pass) what CI would not. Read the pin from the
+  # workflow rather than copying it here.
+  local ci_toolchain rustc_version
+  ci_toolchain="$(awk '
+    /^  rust:/ { in_job = 1; next }
+    in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+    in_job && /^ *toolchain:/ { gsub(/["\047]/, "", $2); print $2; exit }
+  ' "$ROOT/.github/workflows/tests.yml" 2>/dev/null || true)"
+  if [[ -z "$ci_toolchain" ]]; then
+    fail "no pinned toolchain in the CI Rust job (.github/workflows/tests.yml, rust: toolchain:)"
+  fi
+  rustc_version="$(cd "$ROOT/packages/laravel-capabilities-rust" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
+  if [[ "$rustc_version" != "$ci_toolchain" ]]; then
+    fail "rustc ${rustc_version:-(not found)} does not match the CI Rust job's toolchain $ci_toolchain (run: rustup toolchain install $ci_toolchain --component rustfmt,clippy,llvm-tools-preview && rustup override set $ci_toolchain, in packages/laravel-capabilities-rust)"
+  fi
+  if ! (cd "$ROOT/packages/laravel-capabilities-rust" && cargo llvm-cov --version >/dev/null 2>&1); then
+    fail "cargo llvm-cov not available (install cargo-llvm-cov and the llvm-tools-preview rustup component)"
+  fi
+}
+
+if [[ "$SKIP_RUST" -eq 0 ]]; then
+  rust_preflight
 fi
 
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------
@@ -550,6 +620,23 @@ run_cli_gates() {
   )
 }
 
+run_rust_gates() {
+  log "Rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov"
+  # The Rust job in .github/workflows/tests.yml, command for command and in order.
+  # COVERAGE_ALLOWLIST holds exactly one file: the adapter that implements the
+  # crate's Db trait on Laravel for Rust's database layer.
+  (
+    cd "$ROOT/packages/laravel-capabilities-rust"
+    COVERAGE_ALLOWLIST='src/laravel_db\.rs'
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+    cargo test
+    cargo test --features mysql,postgres,sqlite
+    cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
+  )
+}
+
 if [[ "$SKIP_PHP" -eq 0 ]]; then
   run_php_gates
 else
@@ -560,6 +647,12 @@ if [[ "$SKIP_CLI" -eq 0 ]]; then
   run_cli_gates
 else
   log "Skipping CLI gates (--skip-cli, dry-run only)"
+fi
+
+if [[ "$SKIP_RUST" -eq 0 ]]; then
+  run_rust_gates
+else
+  log "Skipping Rust gates (--skip-rust, dry-run only)"
 fi
 
 log "All quality gates passed"
@@ -611,6 +704,7 @@ MESSAGE="Release $NEW_TAG
 Quality gates:
   - php: composer format:test + analyse + test (Pint, PHPStan, Pest core + messaging + AI)
   - cli: gofmt -l + composer test:cli (go test ./...)
+  - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95
 Commit: $HEAD_SHA
 
 Triggers: monorepo tag v* → split-packages.yml → package remotes

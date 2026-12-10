@@ -22,6 +22,7 @@ Parse `$ARGUMENTS` (may be empty). Tokens map to `scripts/release.sh` flags:
 | `--dry-run` | Preflight + gates only; do not tag or push |
 | `--skip-php` | Skip PHP gates (Pint, PHPStan, Pest) — **only with `--dry-run`** |
 | `--skip-cli` | Skip CLI gates — **only with `--dry-run`** |
+| `--skip-rust` | Skip the Rust crate's cargo gates (fmt, clippy, test, llvm-cov) — **only with `--dry-run`** |
 | `--yes` | Non-interactive after you have already confirmed with the user |
 | `--squash` | Fold the commits **not yet on origin** (`origin/<branch>..HEAD`, e.g. the CHANGELOG promotion commit) into one clean commit, `git push` the branch (fast-forward), then gates/tag. Refuses when nothing is unpushed: history already on origin is never rewritten. |
 | `-m` / `--message MSG` | Squash commit message (requires `--squash`). Default: `Release <tag>`. |
@@ -92,7 +93,7 @@ Always invoke the in-repo script:
 ```bash
 # Dry-run (gates only):
 ./scripts/release.sh --dry-run [patch|minor|major|vX.Y.Z]
-# optional dry-run-only: --skip-php --skip-cli
+# optional dry-run-only: --skip-php --skip-cli --skip-rust
 
 # After confirmation — CHANGELOG promotion already pushed:
 ./scripts/release.sh --yes patch
