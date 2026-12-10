@@ -1273,7 +1273,7 @@ impl TokenResolver<User> for CountingTokens {
 }
 
 #[tokio::test]
-async fn invoke_resolves_a_good_token_twice_and_every_other_answer_once() {
+async fn invoke_resolves_a_good_token_twice_only_when_its_body_loads() {
     let tokens = Arc::new(CountingTokens {
         inner: InMemoryTokenResolver::new(),
         calls: AtomicUsize::new(0),
@@ -1287,28 +1287,44 @@ async fn invoke_resolves_a_good_token_twice_and_every_other_answer_once() {
         .expect("the provider mounts");
     let good = format!("Bearer {token}");
     let body = serde_json::to_vec(&json!({ "ref": "a-1" })).unwrap();
-    let cases: [(&str, &str, &str, usize); 4] = [
-        ("POST", "/api/capabilities/ref-echo", good.as_str(), 2),
+    let malformed = b"{bad".to_vec();
+    let cases: [(&str, &str, &str, &Vec<u8>, usize); 5] = [
+        (
+            "POST",
+            "/api/capabilities/ref-echo",
+            good.as_str(),
+            &body,
+            2,
+        ),
+        (
+            "POST",
+            "/api/capabilities/ref-echo",
+            good.as_str(),
+            &malformed,
+            1,
+        ),
         (
             "POST",
             "/api/capabilities/ref-echo",
             "Bearer not-a-token",
+            &body,
             1,
         ),
-        ("GET", "/api/capabilities/ref-echo", good.as_str(), 1),
-        ("GET", "/api/capabilities/health", good.as_str(), 1),
+        ("GET", "/api/capabilities/ref-echo", good.as_str(), &body, 1),
+        ("GET", "/api/capabilities/health", good.as_str(), &body, 1),
     ];
-    for (method, uri, bearer, want) in cases {
+    for (method, uri, bearer, sent, want) in cases {
         tokens.calls.store(0, Ordering::SeqCst);
         let headers = [
             ("content-type", "application/json"),
             ("authorization", bearer),
         ];
-        serve(&mount, method, uri, &headers, body.clone()).await;
+        serve(&mount, method, uri, &headers, sent.clone()).await;
         assert_eq!(
             tokens.calls.load(Ordering::SeqCst),
             want,
-            "{method} {uri} {bearer}"
+            "{method} {uri} {bearer} {}",
+            String::from_utf8_lossy(sent)
         );
     }
 }
