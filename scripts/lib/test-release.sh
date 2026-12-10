@@ -524,10 +524,12 @@ _tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
 cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
 mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/root/.github/workflows" \
-  "$_tmp_rs/nopin/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate"
+  "$_tmp_rs/nopin/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate" \
+  "$_tmp_rs/norustc"
 cp "$WORKFLOW" "$_tmp_rs/root/.github/workflows/tests.yml"
 cat >"$_tmp_rs/bin/rustc" <<'EOF'
 #!/usr/bin/env bash
+printf '%s|%s\n' "${PWD##*/}" "$*" >>"$FAKE_RUSTC_LOG"
 [[ "$*" == "--version" ]] || exit 2
 printf 'rustc %s (0000000 2026-01-01)\n' "$FAKE_RUSTC_VERSION"
 EOF
@@ -541,10 +543,14 @@ fi
 exit 0
 EOF
 chmod +x "$_tmp_rs/bin/cargo"
+# Fake cargo, the real awk and no rustc at all.
+ln -s "$_tmp_rs/bin/cargo" "$_tmp_rs/norustc/cargo"
+ln -s "$(command -v awk)" "$_tmp_rs/norustc/awk"
 
 # Runs run_rust_gates in a subshell with errexit on and release.sh's exiting fail(),
 # as release.sh runs it. Args: root, PATH, cargo call log, cargo args to fail on,
 # rustc version the fake reports (default: the version the CI Rust job pins).
+# The fake rustc logs its calls to "<cargo call log>.rustc".
 run_fake_rust_gates() {
   (
     set -e
@@ -552,8 +558,10 @@ run_fake_rust_gates() {
     log() { :; }
     ROOT="$1"
     PATH="$2"
-    export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}" FAKE_RUSTC_VERSION="${5:-$_ci_toolchain}"
+    export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}" FAKE_RUSTC_VERSION="${5:-$_ci_toolchain}" \
+      FAKE_RUSTC_LOG="$3.rustc"
     : >"$FAKE_CARGO_LOG"
+    : >"$FAKE_RUSTC_LOG"
     run_rust_gates
   )
 }
@@ -574,6 +582,8 @@ $_rs_crate|test
 $_rs_crate|test --features mysql,postgres,sqlite
 $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" \
     "$(cat "$_tmp_rs/ok.log")"
+  assert_eq "run_rust_gates asks rustc for its version in the crate, where a rustup override applies" \
+    "$_rs_crate|--version" "$(cat "$_tmp_rs/ok.log.rustc")"
 
   set +e
   run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/clippy.log" \
@@ -644,6 +654,17 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
     pass "run_rust_gates refuses when the CI Rust job's toolchain cannot be read"
   else
     fail_case "run_rust_gates refuses when the CI Rust job's toolchain cannot be read" "rc=$_rs_rc err='$_rs_err'"
+  fi
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/norustc" "$_tmp_rs/norustc.log" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q "rustc (not found) does not match the CI Rust job's toolchain $_ci_toolchain" <<<"$_rs_err" \
+    && [[ ! -s "$_tmp_rs/norustc.log" ]]; then
+    pass "run_rust_gates refuses before any cargo call when rustc is not on PATH"
+  else
+    fail_case "run_rust_gates refuses before any cargo call when rustc is not on PATH" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/norustc.log")'"
   fi
 else
   fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() missing from release.sh"
