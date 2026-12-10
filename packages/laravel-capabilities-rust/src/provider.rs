@@ -16,7 +16,6 @@ use crate::config::CapabilitiesConfig;
 use crate::error::BootError;
 use crate::idempotency::{IdempotencyStore, InMemoryIdempotencyStore};
 use crate::registry::{Registry, RegistryBuilder, RegistryConfig};
-use crate::surface::Surfaces;
 
 /// Registers capabilities for a Laravel for Rust app and serves them as the v1 capability API.
 ///
@@ -84,8 +83,8 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
     /// surface or a bad capability is an error.
     pub fn mount(&self, config: &CapabilitiesConfig) -> Result<Mount<U>, BootError> {
         let registry_config = config.registry_config();
-        let surfaces = Surfaces::from_names(&registry_config.surfaces)?;
         let registry = self.build(&registry_config)?;
+        let surfaces = registry.global_surfaces();
         let store = self
             .idempotency
             .clone()
