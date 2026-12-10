@@ -388,6 +388,39 @@ async fn capabilities_token_revoke_deletes_the_row_by_id() {
 }
 
 #[tokio::test]
+async fn capabilities_token_refuses_when_a_later_resolver_replaces_the_table() {
+    let db = FakeDb::new(Dialect::Sqlite);
+    let custom = laravel_capabilities::InMemoryTokenResolver::<User>::new();
+    let token = custom.issue(user(1), "cli", None);
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(Arc::new(Probe::default())))
+        .sql(
+            db.clone() as Arc<dyn Db>,
+            FakeUsers::with(&[1]) as Arc<dyn UserLoader<User>>,
+        )
+        .tokens(Arc::new(custom));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(provider);
+        })
+        .create();
+    for line in [
+        "capabilities:token 1 --name=x",
+        "capabilities:token --revoke 1",
+    ] {
+        app.command(line)
+            .await
+            .assert_failed()
+            .assert_error_output_contains("CapabilitiesServiceProvider::tokens");
+    }
+    assert!(db.sent().is_empty());
+    // The API serves the later resolver's tokens.
+    let response = app.get("/api/capabilities/health").token(&token).await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+}
+
+#[tokio::test]
 async fn capabilities_token_without_a_database_says_how_to_add_one() {
     let (app, _) = memory_app();
     for line in [

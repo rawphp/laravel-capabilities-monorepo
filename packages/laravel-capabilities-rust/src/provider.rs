@@ -43,6 +43,9 @@ pub struct CapabilitiesServiceProvider<U> {
     tokens: Option<Arc<dyn TokenResolver<U>>>,
     idempotency: Option<Arc<dyn IdempotencyStore>>,
     sql: Option<SqlTables<U>>,
+    /// Whether bearer tokens resolve from the `capability_tokens` table: set by `sql`, cleared
+    /// by a later `tokens`.
+    sql_tokens: bool,
     boot_error: Mutex<Option<BootError>>,
 }
 
@@ -54,6 +57,7 @@ impl<U> Default for CapabilitiesServiceProvider<U> {
             tokens: None,
             idempotency: None,
             sql: None,
+            sql_tokens: false,
             boot_error: Mutex::new(None),
         }
     }
@@ -77,8 +81,11 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
     }
 
     /// Resolve bearer tokens with `tokens` instead of [`in_memory_tokens`](Self::in_memory_tokens).
+    /// After [`sql`](Self::sql), `capabilities:token` then refuses to run, since the API no longer
+    /// reads the table it writes.
     pub fn tokens(mut self, tokens: Arc<dyn TokenResolver<U>>) -> Self {
         self.tokens = Some(tokens);
+        self.sql_tokens = false;
         self
     }
 
@@ -95,6 +102,7 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         self.tokens = Some(Arc::new(SqlTokenResolver::new(db.clone(), users.clone())));
         self.idempotency = Some(Arc::new(SqlIdempotencyStore::new(db.clone())));
         self.sql = Some((db, users));
+        self.sql_tokens = true;
         self
     }
 
@@ -144,8 +152,12 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             }
         };
         app.instance(mount.bus.clone());
-        let backend =
-            ProviderBackend::new(mount.bus.clone(), mount.store.clone(), self.sql.clone());
+        let backend = ProviderBackend::new(
+            mount.bus.clone(),
+            mount.store.clone(),
+            self.sql.clone(),
+            self.sql_tokens,
+        );
         app.instance_as::<dyn Backend>(Arc::new(backend));
         app.commands()
             .add::<TokenCommand>()

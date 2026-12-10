@@ -92,4 +92,4 @@ The bus serializes the typed input and runs the same schema validation, `authori
 ## Checking
 
 - `laravel capabilities:list` prints each capability with its effective surfaces and whether it mutates.
-- `laravel capabilities:run create-invoice --user=1 --input='{"customer_id":1,"amount_cents":500}'` invokes it as `artisan` through the bus.
+- `laravel capabilities:run create-invoice --user=1 --input='{"customer_id":1,"amount_cents":500}'` invokes it as `artisan` through the bus, so it reaches only a capability whose surfaces include `artisan`. The example above leaves `artisan` out, so this check answers `forbidden` (exit 3) for it. Check it over HTTP or with the Go CLI's `capabilities run` instead, and don't widen its surfaces to make this command pass.

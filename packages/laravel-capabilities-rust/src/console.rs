@@ -24,6 +24,10 @@ use crate::surface::Caller;
 pub(crate) const NO_SQL: &str = "This app has no token table or user loader: pass them with \
      `CapabilitiesServiceProvider::sql(db, users)`.";
 
+pub(crate) const CUSTOM_TOKENS: &str = "This app resolves bearer tokens with the resolver passed \
+     to `CapabilitiesServiceProvider::tokens`, not the `capability_tokens` table, so a token \
+     written here would never authenticate: issue and revoke tokens through that resolver.";
+
 /// The database and user loader an app passes with `CapabilitiesServiceProvider::sql`.
 pub(crate) type SqlTables<U> = (Arc<dyn Db>, Arc<dyn UserLoader<U>>);
 
@@ -66,6 +70,8 @@ pub(crate) struct ProviderBackend<U> {
     bus: CapabilityBus<U>,
     store: Arc<dyn IdempotencyStore>,
     sql: Option<SqlTables<U>>,
+    /// Whether the API resolves bearer tokens from the table `capabilities:token` writes.
+    sql_tokens: bool,
 }
 
 impl<U: Actor> ProviderBackend<U> {
@@ -73,12 +79,21 @@ impl<U: Actor> ProviderBackend<U> {
         bus: CapabilityBus<U>,
         store: Arc<dyn IdempotencyStore>,
         sql: Option<SqlTables<U>>,
+        sql_tokens: bool,
     ) -> Self {
-        Self { bus, store, sql }
+        Self {
+            bus,
+            store,
+            sql,
+            sql_tokens,
+        }
     }
 
     fn tokens(&self) -> Result<SqlTokens<U>, String> {
         let (db, users) = self.sql.clone().ok_or(NO_SQL)?;
+        if !self.sql_tokens {
+            return Err(CUSTOM_TOKENS.to_string());
+        }
         Ok(SqlTokens::new(db, users))
     }
 

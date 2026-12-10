@@ -81,7 +81,7 @@ Application::configure()
   ```
 
 - `User` implements `laravel_capabilities::Actor`, which needs `fn actor_id(&self) -> String`. The idempotency key's scope is that id. With `.sql(..)` it must fit 128 characters, and so must each capability name; a keyed call that does not fit fails with `internal`.
-- `.sql(..)` replaces any `.tokens(..)` or `.idempotency(..)` passed before it. One passed after it wins.
+- `.sql(..)` replaces any `.tokens(..)` or `.idempotency(..)` passed before it. One passed after it wins. A `.tokens(..)` after `.sql(..)` also makes `capabilities:token` refuse to run, because the API no longer reads the table it writes.
 - If you leave out `.sql(..)`, idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it. Without `.sql(..)`, `capabilities:token` and `capabilities:run` also refuse to run, because they need its token table and user loader.
 
 The provider:
