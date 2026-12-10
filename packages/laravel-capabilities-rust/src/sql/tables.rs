@@ -150,9 +150,12 @@ mod tests {
         }
     }
 
+    /// A table's name, its migration body and the columns the stores read or write.
+    type Table = (&'static str, fn(&mut Blueprint), &'static [&'static str]);
+
     #[test]
     fn each_table_has_every_column_the_stores_use_on_every_dialect() {
-        let tables: [(&str, fn(&mut Blueprint), &[&str]); 2] = [
+        let tables: [Table; 2] = [
             (
                 TOKENS,
                 tokens,
