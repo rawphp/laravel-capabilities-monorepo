@@ -7,8 +7,9 @@
 #   3. Empty-range / origin-missing / squash contracts (static + pure probes)
 #   4. Temp git fixtures: strict tags, reachable range tag, squash base = unpushed
 #      commits only (never rewrites history already on origin)
-#   5. Rust gates: same cargo commands, in the same order, as the CI Rust job;
-#      run_rust_gates against a fake cargo (order, stop on failure, refusals)
+#   5. Rust gates: same cargo commands, in the same order, as the CI Rust job,
+#      run before the tag; run_rust_gates against a fake cargo and rustc (order,
+#      stop on failure, refusals incl. a rustc other than the one CI pins)
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -201,10 +202,11 @@ if grep -q 'cargo fmt --check' <<<"$_help" \
   && grep -q 'cargo llvm-cov' <<<"$_help" \
   && grep -q -- '--fail-under-lines 95' <<<"$_help" \
   && grep -q 'mysql,postgres,sqlite' <<<"$_help" \
-  && grep -q 'laravel_db' <<<"$_help"; then
+  && grep -q 'laravel_db' <<<"$_help" \
+  && grep -q 'rustc the CI Rust job pins' <<<"$_help"; then
   pass "help lists the Rust quality gates"
 else
-  fail_case "help lists the Rust quality gates" "--help is missing a cargo gate, the database features or the coverage allowlist"
+  fail_case "help lists the Rust quality gates" "--help is missing a cargo gate, the database features, the coverage allowlist or the pinned rustc"
 fi
 
 if sed -n '/^# Quality gates/,/^# Matches CI/p' "$RELEASE_SH" | grep -q 'cargo llvm-cov' \
@@ -214,10 +216,11 @@ else
   fail_case "Quality gates comment block lists the Rust gates" "header comment has no cargo gates"
 fi
 
-if grep -q "'    - rust: " "$RELEASE_SH" && grep -q 'rust: SKIPPED (--skip-rust, dry-run only)' "$RELEASE_SH"; then
-  pass "printed plan lists the Rust gates (or their dry-run skip)"
+if grep -A1 '^if \[\[ "\$SKIP_RUST" -eq 0 \]\]; then' "$RELEASE_SH" | grep -q "^  printf '    - rust: cargo fmt" \
+  && grep -A3 '^if \[\[ "\$SKIP_RUST" -eq 0 \]\]; then' "$RELEASE_SH" | grep -q 'rust: SKIPPED (--skip-rust, dry-run only)'; then
+  pass "printed plan lists the Rust gates unless --skip-rust (then their dry-run skip)"
 else
-  fail_case "printed plan lists the Rust gates (or their dry-run skip)" "plan has no rust gate line"
+  fail_case "printed plan lists the Rust gates unless --skip-rust (then their dry-run skip)" "plan's rust line is not under SKIP_RUST -eq 0, or its skip line is missing"
 fi
 
 if grep -q 'tag only — no branch push' "$RELEASE_SH"; then
@@ -470,6 +473,7 @@ _ci_rust_job="$(awk '
 ' "$WORKFLOW")"
 _ci_rust_runs="$(sed -n 's/^ *run: \(..*\)$/\1/p' <<<"$_ci_rust_job")"
 _ci_allowlist="$(sed -n "s/^ *COVERAGE_ALLOWLIST: '\(.*\)'\$/\1/p" <<<"$_ci_rust_job")"
+_ci_toolchain="$(sed -n 's/^ *toolchain: *\(..*\)$/\1/p' <<<"$_ci_rust_job" | tr -d "\"'")"
 _rel_rust_fn="$(extract_fn run_rust_gates)"
 _rel_rust_runs="$(sed -n 's/^ *\(cargo .*\)$/\1/p' <<<"$_rel_rust_fn")"
 
@@ -494,6 +498,24 @@ if sed -n '/^MESSAGE="Release/,/^Commit:/p' "$RELEASE_SH" | grep -q '  - rust: c
 else
   fail_case "tag message lists the Rust gates" "annotated tag message has no rust gate line"
 fi
+# Line of the first match of an ERE in release.sh (0 when absent).
+release_line() { grep -n -m1 -E "$1" "$RELEASE_SH" | cut -d: -f1 || true; }
+_ln_rust="$(release_line '^  run_rust_gates$')"
+_ln_passed="$(release_line '^log "All quality gates passed"')"
+_ln_dry="$(release_line '^if \[\[ "\$DRY_RUN" -eq 1 \]\]; then')"
+_ln_tag="$(release_line '^git tag -a ')"
+if [[ -n "$_ln_rust" && -n "$_ln_passed" && -n "$_ln_dry" && -n "$_ln_tag" ]] \
+  && (( _ln_rust < _ln_passed && _ln_passed < _ln_dry && _ln_dry < _ln_tag )); then
+  pass "Rust gates run before 'All quality gates passed', the dry-run exit and the tag"
+else
+  fail_case "Rust gates run before 'All quality gates passed', the dry-run exit and the tag" \
+    "lines: run_rust_gates=$_ln_rust passed=$_ln_passed dry-run=$_ln_dry tag=$_ln_tag"
+fi
+if [[ -n "$_ci_toolchain" ]]; then
+  pass "CI Rust job pins a toolchain ($_ci_toolchain)"
+else
+  fail_case "CI Rust job pins a toolchain" "no toolchain: in the rust job of $WORKFLOW"
+fi
 
 printf '\n-- Rust gates (run_rust_gates with a fake cargo) --\n'
 # shellcheck disable=SC1090
@@ -501,7 +523,15 @@ eval "$_rel_rust_fn" 2>/dev/null || true
 _tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
 cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
-mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate"
+mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/root/.github/workflows" \
+  "$_tmp_rs/nopin/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate"
+cp "$WORKFLOW" "$_tmp_rs/root/.github/workflows/tests.yml"
+cat >"$_tmp_rs/bin/rustc" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "--version" ]] || exit 2
+printf 'rustc %s (0000000 2026-01-01)\n' "$FAKE_RUSTC_VERSION"
+EOF
+chmod +x "$_tmp_rs/bin/rustc"
 cat >"$_tmp_rs/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s\n' "${PWD##*/}" "$*" >>"$FAKE_CARGO_LOG"
@@ -513,7 +543,8 @@ EOF
 chmod +x "$_tmp_rs/bin/cargo"
 
 # Runs run_rust_gates in a subshell with errexit on and release.sh's exiting fail(),
-# as release.sh runs it. Args: root, PATH, cargo call log, cargo args to fail on.
+# as release.sh runs it. Args: root, PATH, cargo call log, cargo args to fail on,
+# rustc version the fake reports (default: the version the CI Rust job pins).
 run_fake_rust_gates() {
   (
     set -e
@@ -521,7 +552,7 @@ run_fake_rust_gates() {
     log() { :; }
     ROOT="$1"
     PATH="$2"
-    export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}"
+    export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}" FAKE_RUSTC_VERSION="${5:-$_ci_toolchain}"
     : >"$FAKE_CARGO_LOG"
     run_rust_gates
   )
@@ -591,6 +622,28 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
     pass "run_rust_gates refuses when the crate is missing"
   else
     fail_case "run_rust_gates refuses when the crate is missing" "rc=$_rs_rc err='$_rs_err'"
+  fi
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/rustc.log" "" "0.0.1" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q "rustc 0.0.1 does not match the CI Rust job's toolchain $_ci_toolchain" <<<"$_rs_err" \
+    && [[ ! -s "$_tmp_rs/rustc.log" ]]; then
+    pass "run_rust_gates refuses before any cargo call when rustc is not the CI-pinned toolchain"
+  else
+    fail_case "run_rust_gates refuses before any cargo call when rustc is not the CI-pinned toolchain" "rc=$_rs_rc err='$_rs_err' log='$(cat "$_tmp_rs/rustc.log")'"
+  fi
+
+  set +e
+  _rs_err="$(run_fake_rust_gates "$_tmp_rs/nopin" "$_tmp_rs/bin:$PATH" "$_tmp_rs/nopin.log" 2>&1 >/dev/null)"
+  _rs_rc=$?
+  set -e
+  if [[ "$_rs_rc" -ne 0 ]] && grep -q 'no pinned toolchain in the CI Rust job' <<<"$_rs_err" \
+    && [[ ! -s "$_tmp_rs/nopin.log" ]]; then
+    pass "run_rust_gates refuses when the CI Rust job's toolchain cannot be read"
+  else
+    fail_case "run_rust_gates refuses when the CI Rust job's toolchain cannot be read" "rc=$_rs_rc err='$_rs_err'"
   fi
 else
   fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() missing from release.sh"
