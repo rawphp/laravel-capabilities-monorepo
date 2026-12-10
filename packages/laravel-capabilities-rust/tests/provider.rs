@@ -40,6 +40,21 @@ fn the_config_defaults_match_the_spec() {
     let default = CapabilitiesConfig::default();
     assert_eq!(default.prefix, config.prefix);
     assert_eq!(default.surfaces, config.surfaces);
+    assert_eq!(default.validate_output, config.validate_output);
+    assert_eq!(default.idempotency_ttl_hours, config.idempotency_ttl_hours);
+}
+
+#[test]
+fn a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes() {
+    // The env treats a blank value as unset, so an app that wants no routes names a surface
+    // that serves none.
+    for blank in ["", "null", "(empty)"] {
+        let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", blank)]));
+        assert_eq!(config.surfaces, ["http", "cli", "artisan"], "{blank:?}");
+    }
+    let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", "artisan")]));
+    let mount = provider().mount(&config).expect("mounts");
+    assert!(mount.routes().is_empty());
 }
 
 #[test]

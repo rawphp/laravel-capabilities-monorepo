@@ -6,11 +6,12 @@ mod common;
 use std::sync::Arc;
 
 use axum::body::Body;
+use laravel::axum::extract::Request as RawRequest;
 use laravel::http::{Method, Request};
-use laravel_capabilities::bridge::{self, BridgeRoute};
+use laravel_capabilities::bridge::{self, BridgeRoute, RequestBody};
 use laravel_capabilities::{
-    ApiRequest, ApiResponse, CapabilitiesConfig, CapabilitiesServiceProvider,
-    InMemoryTokenResolver, Mount, Surfaces,
+    ApiRequest, ApiResponse, CapabilitiesConfig, CapabilitiesServiceProvider, ErrorCode,
+    InMemoryIdempotencyStore, InMemoryTokenResolver, Mount, Surfaces,
 };
 use serde_json::{Value, json};
 
@@ -202,7 +203,7 @@ async fn a_json_body_without_a_json_content_type_is_still_parsed() {
 }
 
 #[tokio::test]
-async fn a_body_that_is_not_json_is_no_body() {
+async fn a_body_that_does_not_look_like_json_is_no_body() {
     let request = loaded(
         "POST",
         "/api/capabilities/ref-echo",
@@ -210,9 +211,69 @@ async fn a_body_that_is_not_json_is_no_body() {
         "not json",
     )
     .await;
+    assert_eq!(bridge::request_body(&request), RequestBody::None);
     assert_eq!(
         bridge::to_api_request(&request, 2),
         ApiRequest::new("POST", "/capabilities/ref-echo").with_header("content-type", "text/plain")
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_looks_like_json_but_does_not_parse_is_malformed() {
+    for (content_type, body) in [
+        ("text/plain", "{bad"),
+        ("text/plain", "  [1,"),
+        ("application/x-www-form-urlencoded", "{\"a\":"),
+        ("text/plain; profile=json", "nope"),
+    ] {
+        let request = loaded(
+            "POST",
+            "/api/capabilities/ref-echo",
+            &[("content-type", content_type)],
+            body,
+        )
+        .await;
+        assert_eq!(
+            bridge::request_body(&request),
+            RequestBody::Malformed,
+            "{content_type} {body}"
+        );
+        assert_eq!(
+            bridge::to_api_request(&request, 2),
+            ApiRequest::new("POST", "/capabilities/ref-echo")
+                .with_header("content-type", content_type),
+            "a malformed body reaches the API as no body"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scalar_json_body_is_no_body_and_a_list_is_a_body() {
+    let scalar = loaded(
+        "POST",
+        "/api/capabilities/ref-echo",
+        &[("content-type", "application/json")],
+        "\"hi\"",
+    )
+    .await;
+    assert_eq!(bridge::request_body(&scalar), RequestBody::None);
+
+    let list = loaded(
+        "POST",
+        "/api/capabilities/ref-echo",
+        &[("content-type", "application/json")],
+        "[1]",
+    )
+    .await;
+    assert_eq!(bridge::request_body(&list), RequestBody::Json(json!([1])));
+}
+
+#[tokio::test]
+async fn a_head_request_reaches_the_api_as_get() {
+    let request = loaded("HEAD", "/api/capabilities/ref-echo", &[], "").await;
+    assert_eq!(
+        bridge::to_api_request(&request, 2),
+        ApiRequest::new("GET", "/capabilities/ref-echo")
     );
 }
 
@@ -301,6 +362,57 @@ fn app() -> App {
     }
 }
 
+/// Whether `path` (under the app's `/api` prefix) matches a route pattern such as `/caps/{name}`.
+fn matches(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+    let path: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    pattern.len() == path.len()
+        && pattern
+            .iter()
+            .zip(&path)
+            .all(|(want, got)| want.starts_with('{') || want == got)
+}
+
+/// The first route that serves `method` and `uri`, as the app's router would pick it. HEAD is
+/// served by the GET route.
+fn route_for<'a>(routes: &'a [BridgeRoute], method: &str, uri: &str) -> &'a BridgeRoute {
+    let method = if method == "HEAD" { "GET" } else { method };
+    let path = uri.split('?').next().unwrap();
+    let path = path.strip_prefix("/api").expect("an /api uri");
+    routes
+        .iter()
+        .find(|route| route.method.as_str() == method && matches(&route.path, path))
+        .unwrap_or_else(|| panic!("no route for {method} {uri}"))
+}
+
+fn raw_request(method: &str, uri: &str, headers: &[(&str, &str)], body: Vec<u8>) -> RawRequest {
+    let mut builder = http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::from(body)).unwrap()
+}
+
+/// Serve one request through the handler the router would run for it.
+async fn serve(
+    mount: &Mount<User>,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (u16, Value) {
+    let route = route_for(mount.routes(), method, uri);
+    let response = bridge::handler(mount.api(), route)
+        .serve(raw_request(method, uri, headers, body))
+        .await;
+    let (status, body, _) = read(response).await;
+    (status, body)
+}
+
+fn bearer(token: Option<&str>) -> Option<String> {
+    token.map(|token| format!("Bearer {token}"))
+}
+
 impl App {
     async fn call(
         &self,
@@ -309,24 +421,28 @@ impl App {
         token: Option<&str>,
         body: Option<Value>,
     ) -> (u16, Value) {
-        let segments = uri
-            .split('?')
-            .next()
-            .unwrap()
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .count()
-            - 1;
-        let bearer = token.map(|token| format!("Bearer {token}"));
+        let bearer = bearer(token);
         let mut headers = vec![("content-type", "application/json")];
         if let Some(bearer) = &bearer {
             headers.push(("authorization", bearer.as_str()));
         }
         let body = body.map(|body| body.to_string()).unwrap_or_default();
-        let request = loaded(method, uri, &headers, &body).await;
-        let (status, body, _) =
-            read(bridge::serve(self.mount.api(), segments, request).await).await;
-        (status, body)
+        serve(&self.mount, method, uri, &headers, body.into_bytes()).await
+    }
+
+    async fn raw(
+        &self,
+        uri: &str,
+        content_type: &str,
+        token: Option<&str>,
+        body: &str,
+    ) -> (u16, Value) {
+        let bearer = bearer(token);
+        let mut headers = vec![("content-type", content_type), ("x-request-id", "req-9")];
+        if let Some(bearer) = &bearer {
+            headers.push(("authorization", bearer.as_str()));
+        }
+        serve(&self.mount, "POST", uri, &headers, body.as_bytes().to_vec()).await
     }
 }
 
@@ -470,4 +586,320 @@ async fn a_capability_is_invoked_through_the_bridge_and_runs_once() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["name"], "ref-echo");
+}
+
+#[test]
+fn a_route_counts_its_path_segments() {
+    let routes = bridge::routes("/ops/caps/", Surfaces::all());
+    let segments: Vec<(&str, usize)> = routes
+        .iter()
+        .map(|route| (route.key, route.segments()))
+        .collect();
+    assert_eq!(
+        segments,
+        [
+            ("list", 2),
+            ("health", 3),
+            ("auth_token", 4),
+            ("auth_device", 4),
+            ("oauth_callback", 4),
+            ("approval_accept", 5),
+            ("approval_reject", 5),
+            ("describe", 3),
+            ("invoke", 3),
+        ]
+    );
+}
+
+fn concrete(path: &str) -> String {
+    format!(
+        "/api{}",
+        path.replace("{id}", "a-1").replace("{name}", "ref-echo")
+    )
+}
+
+#[tokio::test]
+async fn every_route_answers_unauthenticated_without_a_token_exactly_when_it_requires_one() {
+    let app = app();
+    let routes = app.mount.routes().to_vec();
+    assert_eq!(routes.len(), 9);
+    for route in &routes {
+        let uri = concrete(&route.path);
+        let response = bridge::handler(app.mount.api(), route)
+            .serve(raw_request(route.method.as_str(), &uri, &[], Vec::new()))
+            .await;
+        let (status, body, _) = read(response).await;
+        let unauthenticated = status == 401 && body["error"]["code"] == "unauthenticated";
+        assert_eq!(
+            unauthenticated, route.requires_token,
+            "{} {uri}: {status} {body}",
+            route.key
+        );
+    }
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_malformed_json_body_without_a_token_is_unauthenticated() {
+    let app = app();
+    assert_unauthenticated(
+        app.raw(
+            "/api/capabilities/ref-echo",
+            "application/json",
+            None,
+            "{bad",
+        )
+        .await,
+    );
+    assert_unauthenticated(
+        app.raw(
+            "/api/capabilities/ref-echo",
+            "application/json",
+            Some("not-a-token"),
+            "{bad",
+        )
+        .await,
+    );
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+fn assert_malformed((status, body): (u16, Value), capability: &str) {
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["ok"], false);
+    assert_eq!(
+        body["error"],
+        json!({
+            "code": "validation_failed",
+            "message": "Malformed JSON body.",
+            "http_status": 422,
+            "cli_exit": ErrorCode::ValidationFailed.cli_exit(),
+            "retryable": false,
+            "violations": [{ "field": "body", "message": "invalid_json" }],
+        })
+    );
+    assert_eq!(
+        body["meta"],
+        json!({
+            "capability": capability,
+            "caller": "cli",
+            "idempotent_replay": false,
+            "request_id": "req-9",
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_json_body_is_validation_failed_and_never_runs() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    for (content_type, body) in [
+        ("application/json", "{bad"),
+        ("application/json", "{\"message\":"),
+        ("text/plain", "{bad"),
+        ("application/vnd.api+json", "nope"),
+    ] {
+        assert_malformed(
+            app.raw(
+                "/api/capabilities/ref-create",
+                content_type,
+                Some(&token),
+                body,
+            )
+            .await,
+            "ref-create",
+        );
+    }
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_malformed_body_on_a_route_that_reads_no_body_is_ignored() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let (status, body) = serve(
+        &app.mount,
+        "GET",
+        "/api/capabilities/ref-echo",
+        &[
+            ("content-type", "application/json"),
+            ("authorization", bearer.as_str()),
+        ],
+        b"{bad".to_vec(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["name"], "ref-echo");
+}
+
+#[tokio::test]
+async fn a_plain_text_body_is_no_body_and_the_capability_sees_an_empty_object() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let (status, body) = app
+        .raw(
+            "/api/capabilities/ref-create",
+            "text/plain",
+            Some(&token),
+            "hello",
+        )
+        .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_ne!(body["error"]["message"], "Malformed JSON body.");
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_the_frameworks_413() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let mut body = b"{\"message\":\"".to_vec();
+    body.extend(std::iter::repeat_n(b'a', 3 * 1024 * 1024));
+    body.extend(b"\"}");
+    let route = route_for(app.mount.routes(), "POST", "/api/capabilities/ref-echo");
+    let response = bridge::handler(app.mount.api(), route)
+        .serve(raw_request(
+            "POST",
+            "/api/capabilities/ref-echo",
+            &[
+                ("content-type", "application/json"),
+                ("authorization", bearer.as_str()),
+            ],
+            body,
+        ))
+        .await;
+    assert_eq!(response.into_http().status().as_u16(), 413);
+    assert_eq!(app.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_head_request_is_served_as_a_get() {
+    let app = app();
+    let token = app.tokens.issue(user(1), "cli", None);
+    let (status, body) = app
+        .call("HEAD", "/api/capabilities/ref-echo", Some(&token), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["name"], "ref-echo");
+}
+
+#[tokio::test]
+async fn a_mount_with_its_own_prefix_serves_the_api_under_it() {
+    let probe = Arc::new(Probe::default());
+    let tokens = Arc::new(InMemoryTokenResolver::<User>::new());
+    let mount = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(probe.clone()))
+        .tokens(tokens.clone())
+        .mount(&CapabilitiesConfig {
+            prefix: "/ops/caps/".to_string(),
+            ..CapabilitiesConfig::default()
+        })
+        .expect("mounts");
+    let token = tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let with_token = [("authorization", bearer.as_str())];
+
+    let (status, body) = serve(&mount, "GET", "/api/ops/caps/health", &[], Vec::new()).await;
+    assert_unauthenticated((status, body));
+    let (status, body) = serve(
+        &mount,
+        "GET",
+        "/api/ops/caps/health",
+        &with_token,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve(&mount, "GET", "/api/ops/caps", &with_token, Vec::new()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["capabilities"][0]["name"], "ref-echo");
+    let (status, body) = serve(&mount, "POST", "/api/ops/caps/auth/token", &[], Vec::new()).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("capabilities auth login --token"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn the_default_token_resolver_is_the_one_the_app_issues_on() {
+    let provider =
+        CapabilitiesServiceProvider::<User>::new().add(RefEcho(Arc::new(Probe::default())));
+    let token = provider.in_memory_tokens().issue(user(1), "cli", None);
+    let mount = provider
+        .mount(&CapabilitiesConfig::default())
+        .expect("mounts");
+    let bearer = format!("Bearer {token}");
+    let (status, body) = serve(
+        &mount,
+        "GET",
+        "/api/capabilities/health",
+        &[("authorization", bearer.as_str())],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn an_app_token_resolver_replaces_the_default_one() {
+    let tokens = Arc::new(InMemoryTokenResolver::<User>::new());
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(RefEcho(Arc::new(Probe::default())))
+        .tokens(tokens.clone());
+    let unused = provider.in_memory_tokens().issue(user(1), "cli", None);
+    let mount = provider
+        .mount(&CapabilitiesConfig::default())
+        .expect("mounts");
+    let bearer = format!("Bearer {unused}");
+    assert_unauthenticated(
+        serve(
+            &mount,
+            "GET",
+            "/api/capabilities/health",
+            &[("authorization", bearer.as_str())],
+            Vec::new(),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn the_mount_keeps_idempotency_rows_in_the_apps_store() {
+    let store = Arc::new(InMemoryIdempotencyStore::new());
+    let probe = Arc::new(Probe::default());
+    let tokens = Arc::new(InMemoryTokenResolver::<User>::new());
+    let token = tokens.issue(user(1), "cli", None);
+    let bearer = format!("Bearer {token}");
+    let headers = [
+        ("content-type", "application/json"),
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", "key-1"),
+    ];
+    let mut replays = Vec::new();
+    for _ in 0..2 {
+        let mount = CapabilitiesServiceProvider::<User>::new()
+            .add(RefCreate(probe.clone()))
+            .tokens(tokens.clone())
+            .idempotency(store.clone())
+            .mount(&CapabilitiesConfig::default())
+            .expect("mounts");
+        let (status, body) = serve(
+            &mount,
+            "POST",
+            "/api/capabilities/ref-create",
+            &headers,
+            create_body().to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        replays.push(body["meta"]["idempotent_replay"].clone());
+    }
+    assert_eq!(replays, [json!(false), json!(true)]);
+    assert_eq!(probe.runs("ref-create"), 1);
 }
