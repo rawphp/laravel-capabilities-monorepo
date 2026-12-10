@@ -73,7 +73,7 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 
 | Rule | Meaning |
 |---|---|
-| **Unit tests only** | Every test is a unit test (Pest/PHPUnit unit, Go unit tests for the CLI, or `cargo test` unit/integration-target tests for the Rust crate). The "zero feature tests" and "no database" rules cover Rust too: no booted app, no SQL, no live HTTP server. |
+| **Unit tests only** | Every test is a unit test (Pest/PHPUnit unit, Go unit tests for the CLI, or `cargo test` unit/integration-target tests for the Rust crate). The "zero feature tests" and "no database" rules cover Rust too: no SQL, no live HTTP server, no network. One exception: `tests/app.rs` boots an in-process `laravel::Application` through `laravel::testing`, because laravel-rust gives no other way to run a provider's `register`/`boot` hooks or its compiled router. |
 | **Zero feature tests** | No `tests/Feature`, no `Http::` end-to-end app routes, no `RefreshDatabase`, no full request lifecycle “as integration.” |
 | **No database required** | Tests must pass with **no MySQL/Postgres/SQLite**, no migrations run, no schema. Do not configure a test DB for this monorepo. |
 | **Mock external boundaries** | Mock/fake: Eloquent/query builders, stores (approval, idempotency, audit), HTTP clients, `laravel/ai`, `laravel/mcp`, queue/bus, filesystem, clock, config where needed. |

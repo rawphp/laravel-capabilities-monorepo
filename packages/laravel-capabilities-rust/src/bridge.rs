@@ -13,11 +13,10 @@ use laravel::axum::extract::Request as RawRequest;
 use laravel::axum::http::Request as HttpRequest;
 use laravel::http::{IntoResponse, Json, Method, Request, Response, StatusCode, header};
 use laravel::routing::Router;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::api::{Api, ApiRequest, ApiResponse};
 use crate::capability::Actor;
-use crate::error::{ErrorCode, Failure, Violation};
 use crate::surface::Surfaces;
 
 /// The prefix used when the configured one is empty.
@@ -34,6 +33,8 @@ pub struct BridgeRoute {
     pub path: String,
     /// Whether the API answers `unauthenticated` without a valid bearer token.
     pub requires_token: bool,
+    /// Whether the route reads the request body. Only invoke does.
+    pub reads_body: bool,
 }
 
 impl BridgeRoute {
@@ -61,34 +62,45 @@ pub fn routes(prefix: &str, surfaces: Surfaces) -> Vec<BridgeRoute> {
     }
     let prefix = format!("/{}", normalize_prefix(prefix));
     let table = [
-        ("list", Method::GET, "", true),
-        ("health", Method::GET, "/health", true),
-        ("auth_token", Method::POST, "/auth/token", false),
-        ("auth_device", Method::POST, "/auth/device", false),
-        ("oauth_callback", Method::GET, "/auth/callback", false),
+        ("list", Method::GET, "", true, false),
+        ("health", Method::GET, "/health", true, false),
+        ("auth_token", Method::POST, "/auth/token", false, false),
+        ("auth_device", Method::POST, "/auth/device", false, false),
+        (
+            "oauth_callback",
+            Method::GET,
+            "/auth/callback",
+            false,
+            false,
+        ),
         (
             "approval_accept",
             Method::POST,
             "/approvals/{id}/accept",
             true,
+            false,
         ),
         (
             "approval_reject",
             Method::POST,
             "/approvals/{id}/reject",
             true,
+            false,
         ),
-        ("describe", Method::GET, "/{name}", true),
-        ("invoke", Method::POST, "/{name}", true),
+        ("describe", Method::GET, "/{name}", true, false),
+        ("invoke", Method::POST, "/{name}", true, true),
     ];
     table
         .into_iter()
-        .map(|(key, method, tail, requires_token)| BridgeRoute {
-            key,
-            method,
-            path: format!("{prefix}{tail}"),
-            requires_token,
-        })
+        .map(
+            |(key, method, tail, requires_token, reads_body)| BridgeRoute {
+                key,
+                method,
+                path: format!("{prefix}{tail}"),
+                requires_token,
+                reads_body,
+            },
+        )
         .collect()
 }
 
@@ -215,7 +227,7 @@ pub fn handler<U: Actor>(api: &Arc<Api<U>>, route: &BridgeRoute) -> RouteHandler
     RouteHandler {
         api: api.clone(),
         segments: route.segments(),
-        invoke: route.key == "invoke",
+        reads_body: route.reads_body,
     }
 }
 
@@ -232,11 +244,11 @@ pub fn register<U: Actor>(router: &mut Router, api: &Arc<Api<U>>, routes: &[Brid
 }
 
 /// The handler of one route: the API, how many trailing path segments it reads, and whether it
-/// is the invoke route, the one route that reads the body.
+/// reads the body.
 pub struct RouteHandler<U> {
     api: Arc<Api<U>>,
     segments: usize,
-    invoke: bool,
+    reads_body: bool,
 }
 
 impl<U> Clone for RouteHandler<U> {
@@ -244,7 +256,7 @@ impl<U> Clone for RouteHandler<U> {
         Self {
             api: self.api.clone(),
             segments: self.segments,
-            invoke: self.invoke,
+            reads_body: self.reads_body,
         }
     }
 }
@@ -252,72 +264,31 @@ impl<U> Clone for RouteHandler<U> {
 impl<U: Actor> RouteHandler<U> {
     /// Answer with the API. Only the invoke route reads the body, and only once the token is
     /// known good, so a caller without one never makes the server buffer a body or store an
-    /// upload; the other routes never read it. A body over a limit, or a form the framework
-    /// cannot read, is then the framework's error. A body that looks like JSON but does not parse
-    /// is `validation_failed`, as in PHP.
+    /// upload; the other routes never read it. The token is resolved once, before the body. A
+    /// body over a limit, or a form the framework cannot read, is then the framework's error. A
+    /// body that looks like JSON but does not parse is `validation_failed`, as in PHP.
     pub async fn serve(self, request: RawRequest) -> Response {
         let (parts, body) = request.into_parts();
-        if !self.invoke {
-            let unread = Request::from_http(HttpRequest::from_parts(parts, Body::empty()));
-            return from_api_response(self.api.handle(without_body(&unread, self.segments)).await);
-        }
         let unread = Request::from_http(HttpRequest::from_parts(parts.clone(), Body::empty()));
-        let probe = self.probe(&unread).await;
-        if probe.status != 200 {
-            return from_api_response(probe);
+        let bodiless = without_body(&unread, self.segments);
+        if !self.reads_body {
+            return from_api_response(self.api.handle(bodiless).await);
         }
+        let resolved = match self.api.authorize(&bodiless).await {
+            Ok(resolved) => resolved,
+            Err(response) => return from_api_response(response),
+        };
         let mut loaded = Request::from_http(HttpRequest::from_parts(parts, body));
-        match loaded.load_input().await {
-            Ok(()) if request_body(&loaded) != RequestBody::Malformed => from_api_response(
-                self.api
-                    .handle(to_api_request(&loaded, self.segments))
-                    .await,
-            ),
-            Ok(()) => from_api_response(self.malformed(&unread, &probe)),
-            Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
-                from_api_response(self.malformed(&unread, &probe))
+        let request = match loaded.load_input().await {
+            Ok(()) if request_body(&loaded) != RequestBody::Malformed => {
+                to_api_request(&loaded, self.segments)
             }
-            Err(error) => error.into_response(),
-        }
-    }
-
-    /// The API's answer to `GET {prefix}/health` with the request's headers: `200` for a good
-    /// token, else the token check's own answer.
-    async fn probe(&self, request: &Request) -> ApiResponse {
-        let path = api_path(request, self.segments);
-        let (prefix, _) = path.rsplit_once('/').unwrap_or_default();
-        self.api
-            .handle(with_headers(
-                ApiRequest::new("GET", format!("{prefix}/health")),
-                request,
-            ))
-            .await
-    }
-
-    /// The `validation_failed` answer to a malformed invoke body for the named capability, with
-    /// the meta of the passed token check.
-    fn malformed(&self, request: &Request, probe: &ApiResponse) -> ApiResponse {
-        let path = api_path(request, self.segments);
-        let (_, name) = path.rsplit_once('/').unwrap_or_default();
-        let failure = Failure::new(ErrorCode::ValidationFailed, "Malformed JSON body.")
-            .with_violations(vec![Violation::new("body", "invalid_json")]);
-        let mut meta = probe.body["meta"].clone();
-        meta["capability"] = json!(name);
-        meta["idempotent_replay"] = json!(false);
-        ApiResponse {
-            status: failure.http_status,
-            body: json!({
-                "ok": false,
-                "error": {
-                    "code": failure.code,
-                    "message": failure.message,
-                    "http_status": failure.http_status,
-                    "cli_exit": failure.cli_exit(),
-                    "retryable": failure.retryable,
-                    "violations": failure.violations,
-                },
-                "meta": meta,
-            }),
-        }
+            Ok(()) => bodiless.with_malformed_body(),
+            Err(error) if error.status() == StatusCode::BAD_REQUEST && read_as_json(&loaded) => {
+                bodiless.with_malformed_body()
+            }
+            Err(error) => return error.into_response(),
+        };
+        from_api_response(self.api.answer(&request, resolved).await)
     }
 }

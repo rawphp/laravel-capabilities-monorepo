@@ -22,9 +22,11 @@ use crate::registry::{Registry, RegistryBuilder, RegistryConfig};
 /// `add` is the one registration path. The app passes the provider to
 /// `Application::with_providers`; its `register` hook adds the nine routes to the `api` group
 /// when the `http` or `cli` surface is on, and its `boot` hook fails on a bad config or
-/// capability. Idempotency rows live in memory unless the app passes its own store. Tokens are
-/// resolved by [`in_memory_tokens`](Self::in_memory_tokens), where the app issues them, unless it
-/// passes its own resolver.
+/// capability. Idempotency rows live in this process's memory unless the app passes its own
+/// store, and `mount` logs a warning when it does not: a retry that reaches another server or a
+/// restarted one runs the capability again. Tokens are resolved by
+/// [`in_memory_tokens`](Self::in_memory_tokens), where the app issues them, unless the app passes
+/// its own resolver.
 pub struct CapabilitiesServiceProvider<U> {
     builder: RegistryBuilder<U>,
     memory_tokens: Arc<InMemoryTokenResolver<U>>,
@@ -85,10 +87,14 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
         let registry_config = config.registry_config();
         let registry = self.build(&registry_config)?;
         let surfaces = registry.global_surfaces();
-        let store = self
-            .idempotency
-            .clone()
-            .unwrap_or_else(|| Arc::new(InMemoryIdempotencyStore::new()));
+        let store = self.idempotency.clone().unwrap_or_else(|| {
+            tracing::warn!(
+                "capabilities: idempotency keys live in this process's memory, so a retry that \
+                 reaches another server or a restarted one runs the capability again; pass a \
+                 shared store with `CapabilitiesServiceProvider::idempotency`"
+            );
+            Arc::new(InMemoryIdempotencyStore::new())
+        });
         let tokens = self
             .tokens
             .clone()

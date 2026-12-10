@@ -19,9 +19,8 @@ pub type ResolvedToken<U> = (Arc<U>, Caller);
 /// Turns a bearer token into the user it belongs to and the caller its row names. `Ok(None)`
 /// is an unknown, revoked or expired token, or a row whose caller is not `cli` or `http`.
 ///
-/// `resolve` must be a read with no side effects: the HTTP invoke route calls it once before it
-/// reads the body, and for a good token whose body loads and parses, once more when the API runs
-/// the request. A token revoked between the two calls is `unauthenticated` and runs nothing.
+/// `resolve` must be a read with no side effects. Every request resolves its token once; the HTTP
+/// invoke route does so before it reads the body.
 pub trait TokenResolver<U>: Send + Sync {
     fn resolve<'a>(
         &'a self,

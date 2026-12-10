@@ -28,6 +28,7 @@ fn route(key: &'static str, method: Method, path: &str, requires_token: bool) ->
         method,
         path: path.to_string(),
         requires_token,
+        reads_body: key == "invoke",
     }
 }
 
@@ -1273,7 +1274,7 @@ impl TokenResolver<User> for CountingTokens {
 }
 
 #[tokio::test]
-async fn invoke_resolves_a_good_token_twice_only_when_its_body_loads() {
+async fn every_request_resolves_its_token_once() {
     let tokens = Arc::new(CountingTokens {
         inner: InMemoryTokenResolver::new(),
         calls: AtomicUsize::new(0),
@@ -1294,7 +1295,7 @@ async fn invoke_resolves_a_good_token_twice_only_when_its_body_loads() {
             "/api/capabilities/ref-echo",
             good.as_str(),
             &body,
-            2,
+            1,
         ),
         (
             "POST",

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::auth::{ResolvedToken, TokenResolver};
 use crate::bus::{CapabilityBus, Invoked};
 use crate::capability::{Actor, internal};
-use crate::error::{ErrorCode, Failure};
+use crate::error::{ErrorCode, Failure, Violation};
 use crate::surface::Caller;
 
 /// The wire version `GET /capabilities/health` reports.
@@ -26,6 +26,7 @@ pub struct ApiRequest {
     path: String,
     headers: Vec<(String, String)>,
     body: Option<Value>,
+    malformed_body: bool,
 }
 
 impl ApiRequest {
@@ -36,6 +37,7 @@ impl ApiRequest {
             path: path.into(),
             headers: Vec::new(),
             body: None,
+            malformed_body: false,
         }
     }
 
@@ -52,6 +54,13 @@ impl ApiRequest {
     /// The decoded JSON body. A request without one reads as `{}`.
     pub fn with_body(mut self, body: Value) -> Self {
         self.body = Some(body);
+        self
+    }
+
+    /// A body that looks like JSON but does not parse. Invoke answers it `validation_failed`
+    /// before it looks the capability up, as PHP does.
+    pub(crate) fn with_malformed_body(mut self) -> Self {
+        self.malformed_body = true;
         self
     }
 
@@ -110,45 +119,56 @@ impl<U: Actor> Api<U> {
 
     /// Route, authenticate and answer one request.
     pub async fn handle(&self, request: ApiRequest) -> ApiResponse {
-        let request_id = request.header("x-request-id");
-        let mut meta = Meta {
+        match self.authorize(&request).await {
+            Ok(resolved) => self.answer(&request, resolved).await,
+            Err(response) => response,
+        }
+    }
+
+    /// The bearer token's user and caller, or the answer to a request that does not reach a
+    /// route: a path outside the prefix, an auth stub, or a missing or bad token. Resolves the
+    /// token once; [`answer`](Self::answer) then serves the request with what it returned.
+    pub(crate) async fn authorize(
+        &self,
+        request: &ApiRequest,
+    ) -> Result<ResolvedToken<U>, ApiResponse> {
+        let meta = Meta {
             capability: None,
             caller: None,
-            request_id,
+            request_id: request.header("x-request-id"),
         };
-        let (path, query) = match request.path.split_once('?') {
-            Some((path, query)) => (path, query),
-            None => (request.path.as_str(), ""),
+        let Some((method, rest, _)) = self.split(request) else {
+            return Err(failure(not_found("Not found."), &meta));
         };
-        let method = request.method.to_ascii_uppercase();
-        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-        let under_prefix = parts.len() >= self.prefix.len()
-            && parts
-                .iter()
-                .zip(&self.prefix)
-                .all(|(part, want)| part == want);
-        if !under_prefix {
+        if is_auth_stub(&method, &rest) {
+            return Err(failure(not_found(AUTH_STUB_MESSAGE), &meta));
+        }
+        match self.authenticate(request).await {
+            Ok(Some(found)) => Ok(found),
+            Ok(None) => Err(failure(
+                Failure::new(ErrorCode::Unauthenticated, "Authentication required."),
+                &meta,
+            )),
+            Err(failed) => Err(failure(failed, &meta)),
+        }
+    }
+
+    /// Answer a request [`authorize`](Self::authorize) let through, as `user` and `caller`.
+    pub(crate) async fn answer(
+        &self,
+        request: &ApiRequest,
+        (user, caller): ResolvedToken<U>,
+    ) -> ApiResponse {
+        let mut meta = Meta {
+            capability: None,
+            caller: Some(caller),
+            request_id: request.header("x-request-id"),
+        };
+        let Some((method, rest, query)) = self.split(request) else {
             return failure(not_found("Not found."), &meta);
-        }
-        let rest = &parts[self.prefix.len()..];
-
-        if is_auth_stub(&method, rest) {
-            return failure(not_found(AUTH_STUB_MESSAGE), &meta);
-        }
-
-        let (user, caller) = match self.authenticate(&request).await {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                return failure(
-                    Failure::new(ErrorCode::Unauthenticated, "Authentication required."),
-                    &meta,
-                );
-            }
-            Err(failed) => return failure(failed, &meta),
         };
-        meta.caller = Some(caller);
 
-        let route = match (method.as_str(), rest) {
+        let route = match (method.as_str(), rest.as_slice()) {
             ("GET", []) => Route::List,
             ("GET", ["health"]) => Route::Health,
             ("GET", [name]) => Route::Describe(name),
@@ -184,6 +204,12 @@ impl<U: Actor> Api<U> {
             }
             Route::Invoke(name) => {
                 meta.capability = Some(name);
+                if request.malformed_body {
+                    let malformed =
+                        Failure::new(ErrorCode::ValidationFailed, "Malformed JSON body.")
+                            .with_violations(vec![Violation::new("body", "invalid_json")]);
+                    return failure(malformed, &meta);
+                }
                 let body = match &request.body {
                     None | Some(Value::Null) => json!({}),
                     Some(body) => body.clone(),
@@ -198,6 +224,25 @@ impl<U: Actor> Api<U> {
                 }
             }
         }
+    }
+
+    /// The request's uppercased method, its path segments under the prefix, and its query; none
+    /// for a path outside the prefix.
+    fn split<'r>(&self, request: &'r ApiRequest) -> Option<(String, Vec<&'r str>, &'r str)> {
+        let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let under_prefix = parts.len() >= self.prefix.len()
+            && parts
+                .iter()
+                .zip(&self.prefix)
+                .all(|(part, want)| part == want);
+        under_prefix.then(|| {
+            (
+                request.method.to_ascii_uppercase(),
+                parts[self.prefix.len()..].to_vec(),
+                query,
+            )
+        })
     }
 
     /// `Ok(None)` for a missing, malformed or unknown credential.
