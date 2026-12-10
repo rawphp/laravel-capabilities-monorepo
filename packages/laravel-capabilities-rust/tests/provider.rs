@@ -179,8 +179,7 @@ fn an_unknown_surface_fails_install_and_registers_nothing() {
     let mut routing = Routing::default();
     let error = provider()
         .install(&config(&["http", "sms"]), &mut routing)
-        .err()
-        .expect("install fails");
+        .expect_err("install fails");
     assert_eq!(error, BootError::UnknownSurface("sms".to_string()));
     assert_eq!(format!("{routing:?}"), "Routing { files: 0, .. }");
 }

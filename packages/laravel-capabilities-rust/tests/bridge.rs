@@ -115,20 +115,15 @@ fn without_http_or_cli_there_are_no_routes() {
 #[test]
 fn the_route_paths_live_together_in_one_router() {
     // The app compiles its routes into an Axum router, which panics on a conflicting pattern.
-    let mut router = axum::Router::new();
-    for path in ["/api/capabilities", "/api/capabilities/health"] {
-        router = router.route(path, axum::routing::get(|| async {}));
-    }
+    let mut router = axum::Router::<()>::new();
     for route in bridge::routes("capabilities", Surfaces::all()) {
-        let path = format!("/api{}", route.path);
         let filter = if route.method == Method::GET {
             axum::routing::MethodFilter::GET
         } else {
             axum::routing::MethodFilter::POST
         };
-        if route.key != "list" && route.key != "health" {
-            router = router.route(&path, axum::routing::on(filter, || async {}));
-        }
+        let path = format!("/api{}", route.path);
+        router = router.route(&path, axum::routing::on(filter, || async {}));
     }
     let _ = router;
 }

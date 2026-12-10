@@ -12,8 +12,10 @@ use std::pin::Pin;
 
 mod api;
 mod auth;
+pub mod bridge;
 mod bus;
 mod capability;
+mod config;
 mod error;
 mod idempotency;
 mod in_memory;
@@ -26,12 +28,13 @@ pub use api::{API_VERSION, Api, ApiRequest, ApiResponse};
 pub use auth::{InMemoryTokenResolver, ResolvedToken, TokenResolver, hash_token};
 pub use bus::{CapabilityBus, Invoked};
 pub use capability::{Actor, Capability, Decision, Invocation};
+pub use config::CapabilitiesConfig;
 pub use error::{BootError, DomainError, ErrorCode, Failure, StoreError, Violation};
 pub use idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, InMemoryIdempotencyStore,
     StoredOutcome,
 };
-pub use provider::CapabilitiesServiceProvider;
+pub use provider::{CapabilitiesServiceProvider, Mount};
 pub use registry::{CapabilityEntry, Registry, RegistryBuilder, RegistryConfig};
 pub use surface::{Caller, Surfaces};
 
