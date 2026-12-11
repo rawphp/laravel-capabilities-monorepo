@@ -869,7 +869,9 @@ fi
 #    release.sh runs in throwaway repos against stub composer, go, gofmt, rustc and cargo
 #    on PATH; the stub cargo records its arguments and never reaches the network.
 printf '\n==> crates.io publish\n'
-_tmp_cr="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crates.XXXXXX")"
+# Resolved with pwd -P: release.sh prints git's resolved toplevel, and on macOS $TMPDIR
+# (/var/folders/...) is a symlink to /private/var/folders/....
+_tmp_cr="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-release-crates.XXXXXX")" && pwd -P)"
 cleanup_tmp_cr() { rm -rf "$_tmp_cr"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs; cleanup_tmp_cr' EXIT
 mkdir -p "$_tmp_cr/bin" "$_tmp_cr/cargo-home-empty" "$_tmp_cr/cargo-home-login" \
