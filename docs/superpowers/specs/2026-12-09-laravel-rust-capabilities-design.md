@@ -424,18 +424,21 @@ MyPick (`original-solutions/mypick`, its spec section 19) is the Rust app that a
 
 - `Caller::Web`, surface `web`. Only server code passes it: an app's session-authenticated web handler. No token row can say `web`, and `capabilities:token --caller=web` is refused.
 - Its purpose is to let `authorize` tell a signed-in browser from a token holder (for example, only a browser may create a token).
+- `DomainError::internal(message)` (500, `internal`, retryable) joins `new`, `not_found` and `conflict`, so `run` can report an infrastructure failure (a database error) without it becoming a 422 `domain_error`. The message on the wire is generic; the detail goes to the log.
 
 ### `mcp`
 
-- An MCP server over streamable HTTP at `POST {prefix}/mcp` inside the `api` group, so `mcp` joins the reserved names. Stateless: every request carries `Authorization: Bearer <token>`, resolved by the token store. A missing or unknown token gets HTTP 401 before any JSON-RPC handling.
+- An MCP server over streamable HTTP at `POST {prefix}/mcp` inside the `api` group, so `mcp` joins the reserved names. `GET` and `DELETE` on that path answer 405 (no server-sent-event stream, no sessions), so they never fall through to the describe route. Supported protocol versions: `2025-03-26` and `2025-06-18`. Stateless: every request carries `Authorization: Bearer <token>`, resolved by the token store. A missing or unknown token gets HTTP 401 before any JSON-RPC handling.
 - Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. `tools/list` returns every capability whose effective surfaces include `mcp`, with its name, description and input JSON Schema. `tools/call` invokes the bus with `Caller::Mcp`. Its result is the output data as JSON text content plus `structuredContent`; a `Failure` is a tool result with `isError: true` and the error code and message, so the model can read it.
 - A mutating tool's input schema gains an optional string `idempotency_key`, which the bus already reads from the input. A client that retries sends the same key; the crate never derives a key from the input, because two identical sends on purpose are legitimate.
-- `rmcp` if its server mounts in the Laravel for Rust router without a second listener; otherwise a hand-written JSON-RPC handler for the five methods. The issue records which.
+- A hand-written JSON-RPC handler for the five methods, with no MCP SDK dependency: the surface is small and stateless, and `rmcp` would bring its own HTTP stack.
 
 ### `job`
 
 - `CapabilityJob { capability, user_id, input, idempotency_key }`, a queued job in the app's default queue, dispatched with `CapabilityBus::dispatch(..)`. When it runs it loads the user with the provider's user loader and invokes the bus with `Caller::Job`, so `authorize` runs again at execution time.
 - `dispatch` generates an idempotency key when the caller gives none, and the job keeps that key across retries, so a retried job never runs `run` twice. A user who no longer exists fails the job with no retry.
+- Laravel for Rust jobs are concrete types, so the job cannot name `CapabilityBus<U>`. The provider registers a type-erased invoker in the container (invoke by capability name and actor id, built from the bus and the `UserLoader`), and the job resolves it. Without `.sql(..)` there is no user loader, and `dispatch` returns `not_configured`.
+- A key left `processing` by a crash answers `conflict` (retryable) for ever, so the job stops after its configured attempts instead of retrying that key indefinitely.
 
 ### `agent`
 
@@ -446,9 +449,9 @@ MyPick (`original-solutions/mypick`, its spec section 19) is the Rust app that a
 
 | ID | Requirement |
 |---|---|
-| RS-016 | `Caller::Web` exists, only server code can pass it, a token row cannot name it, and `capabilities:token --caller=web` is refused |
+| RS-016 | `Caller::Web` exists, only server code can pass it, a token row cannot name it, and `capabilities:token --caller=web` is refused; `DomainError::internal` maps to 500 `internal` |
 | RS-017 | `Surfaces::all()` and the `CAPABILITIES_SURFACES` default include every compiled surface; config can still only narrow |
-| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; no token is 401 |
+| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; no token is 401; `GET` and `DELETE` are 405 |
 | RS-019 | An MCP `tools/call` with the same `idempotency_key` twice replays the first outcome and runs `run` once |
 | RS-020 | `CapabilityBus::dispatch` queues a `CapabilityJob` that re-authorizes as `Caller::Job` when it runs and keeps its idempotency key across retries |
 | RS-021 | With feature `agent`, `tools` lists only capabilities on the `agent` surface and `call_tool` runs the pipeline as `Caller::Agent` |
