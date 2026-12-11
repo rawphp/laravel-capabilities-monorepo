@@ -7,9 +7,9 @@ argument-hint: "[patch|minor|major|vX.Y.Z] [--dry-run] [--squash] [-m MSG] [--ye
 
 Create a release for the **laravel-capabilities monorepo**.
 
-**Ship path:** promote package CHANGELOGs (commit + push) → local gates → optional `--squash` (fold unpushed commits into one, fast-forward push) → annotated `v*` tag → `git push` tag → GitHub Actions `split-packages.yml` mirrors `packages/*` to public remotes and the CLI GoReleaser path builds GitHub Release binaries.
+**Ship path:** promote package CHANGELOGs (commit + push) → local gates → optional `--squash` (fold unpushed commits into one, fast-forward push) → annotated `v*` tag → `git push` tag → `cargo publish --locked` publishes the Rust crate `laravel-capabilities` to crates.io. The tag push also triggers GitHub Actions `split-packages.yml`, which mirrors `packages/*` to public remotes, and the CLI GoReleaser path builds GitHub Release binaries.
 
-**Sole gate implementation:** `scripts/release.sh` is the only executable source of truth for quality gates, versioning, squash, tag, and push. This command only orchestrates UX (confirm with the user, pass an explicit bump, invoke the script, report). Do not re-run gates by hand and do not invent a second gate recipe.
+**Sole gate implementation:** `scripts/release.sh` is the only executable source of truth for quality gates, versioning, squash, tag, push, and the crates.io publish. This command only orchestrates UX (confirm with the user, pass an explicit bump, invoke the script, report). Do not re-run gates by hand and do not invent a second gate recipe.
 
 ## Arguments
 
@@ -44,7 +44,7 @@ State the chosen version (and that it was explicit or script-default patch) in o
 3. **Never** create a tag on a dirty working tree.
 4. **Never** release from a branch other than `main` or `master`.
 5. Side effects (tag + push, squash + branch push, crates.io publish) need **explicit user confirmation** in this turn unless they already said e.g. "release patch now" / "ship it" / passed `--yes` after agreeing.
-6. A real release needs a crates.io credential (`CARGO_REGISTRY_TOKEN` or `cargo login`); the script refuses before the confirm without one. If `cargo publish --locked` fails after the tag push, the tag stays: rerun the publish with the command the script prints. **Never** re-tag, delete or move the tag to retry the publish.
+6. A real release needs a crates.io credential (`CARGO_REGISTRY_TOKEN`, or `cargo login`); the script refuses before the confirm without one. If `cargo publish --locked` fails after the tag push, the tag stays. First check whether the version is already on crates.io; if not, fix the cause and rerun the publish with the command the script prints, which checks out the tag first. If the fix needs a change to the tagged tree, make the next patch release instead. **Never** re-tag, delete or move the tag to retry the publish.
 
 ## Procedure
 
@@ -71,6 +71,7 @@ Tell the user:
 - proposed new tag
 - gates: the "Quality gates" block of `./scripts/release.sh --help` — do not restate them from memory
 - that the tag push triggers **package split** + **CLI GitHub Release** (not Forge)
+- that after the tag push the script runs `cargo publish --locked`, publishing `laravel-capabilities X.Y.Z` to **crates.io**; a crates.io version can never be deleted (yank only)
 - whether `--squash` will fold unpushed commits (and how many)
 
 If they have not already approved shipping, ask once and wait.
@@ -138,7 +139,7 @@ On gate failure: paste failing output, stop, do not tag.
 bash scripts/lib/test-release.sh   # ship-path self-test (no full suite)
 ```
 
-CI parity: `.github/workflows/tests.yml` runs the same gates.
+CI parity: `.github/workflows/tests.yml` runs the same gates, except `cargo publish --dry-run --locked` (the crates.io package check), which only `scripts/release.sh` runs.
 
 ## Out of scope
 

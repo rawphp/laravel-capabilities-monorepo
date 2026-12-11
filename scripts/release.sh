@@ -34,12 +34,14 @@
 # unless --allow-empty-range. If tag push fails after create, the local tag is
 # deleted so re-run is clean.
 #
-# crates.io: a real release refuses before the confirm and the --squash push when
-# neither CARGO_REGISTRY_TOKEN is set nor ${CARGO_HOME:-$HOME/.cargo}/credentials.toml
-# exists (run cargo login). After the tag push it runs cargo publish --locked in
-# packages/laravel-capabilities-rust. A crates.io version can never be deleted, so a
-# failed publish exits non-zero with the tag left pushed and prints the command to
-# rerun; it never deletes or moves the tag.
+# crates.io: a real release refuses before the confirm and the --squash push unless
+# CARGO_REGISTRY_TOKEN is non-empty or ${CARGO_HOME:-$HOME/.cargo}/credentials.toml (or
+# the legacy credentials file) has a [registry] token (run cargo login; with a credential
+# provider such as a keychain, export CARGO_REGISTRY_TOKEN). The check proves a token is
+# present, not that it is valid. After the tag push it runs cargo publish --locked in
+# packages/laravel-capabilities-rust. A crates.io version can never be deleted, so the
+# script prints the rerun command (pinned to the tag) before publishing, and a failed
+# publish exits non-zero with the tag left pushed; it never deletes or moves the tag.
 #
 # --squash: collapse the commits not yet on origin (origin/$BRANCH..HEAD, e.g.
 # the CHANGELOG promotion commit) into one clean commit (default message
@@ -64,7 +66,8 @@
 #   9. cargo llvm-cov --features mysql,postgres,sqlite
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
-#  10. cargo publish --dry-run --locked   (crates.io package check; --skip-rust skips it)
+#  10. cargo publish --dry-run --locked   (crates.io package check; release.sh only, not
+#      the CI Rust job; --skip-rust skips it)
 #   After the tag push (real releases only): cargo publish --locked in
 #   packages/laravel-capabilities-rust (publishes laravel-capabilities to crates.io).
 #   Rust preflight: refused before the confirm, the --squash push and any gate unless rustc is
@@ -128,14 +131,20 @@ Quality gates (every real release; skip flags are dry-run only):
        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
      (needs the rustc the CI Rust job pins in .github/workflows/tests.yml,
       cargo-llvm-cov + the llvm-tools-preview rustup component)
- 10. cargo publish --dry-run --locked   (crates.io package check)
+ 10. cargo publish --dry-run --locked   (crates.io package check; release.sh only,
+     not in the CI Rust job; --skip-rust skips it)
+  After the tag push (real releases only):
+     cargo publish --locked in packages/laravel-capabilities-rust
+     (publishes laravel-capabilities X.Y.Z to crates.io; cannot be deleted)
 
 crates.io (real releases only):
-  Before the confirm: refuses unless CARGO_REGISTRY_TOKEN is set or
-  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml exists (run cargo login).
-  After the tag push: cargo publish --locked in packages/laravel-capabilities-rust.
-  A failed publish exits non-zero with the tag already pushed and prints the
-  command to rerun; the tag is never deleted or moved.
+  Before the confirm: refuses unless CARGO_REGISTRY_TOKEN is non-empty or
+  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml (or the legacy credentials file)
+  has a [registry] token (run cargo login; with a credential provider such as a
+  keychain, export CARGO_REGISTRY_TOKEN). This proves a token is present, not that
+  it is valid or owns the crate.
+  Before publishing it prints the rerun command, pinned to the tag. A failed publish
+  exits non-zero with the tag already pushed; the tag is never deleted or moved.
 
 Version argument:
   patch (default)  v0.1.0 → v0.1.1  (first release: v0.1.0)
@@ -216,6 +225,7 @@ if [[ -z "$ROOT" ]]; then
   exit 1
 fi
 cd "$ROOT"
+CRATE_DIR="$ROOT/packages/laravel-capabilities-rust"
 
 log() { printf '==> %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -559,7 +569,7 @@ rust_preflight() {
   if ! command -v cargo >/dev/null; then
     fail "cargo not found on PATH (required for laravel-capabilities-rust gates)"
   fi
-  if [[ ! -d "$ROOT/packages/laravel-capabilities-rust" ]]; then
+  if [[ ! -d "$CRATE_DIR" ]]; then
     fail "packages/laravel-capabilities-rust missing"
   fi
   # CI pins rustc because tests/ui/*.stderr records its exact diagnostics, so
@@ -574,11 +584,11 @@ rust_preflight() {
   if [[ -z "$ci_toolchain" ]]; then
     fail "no pinned toolchain in the CI Rust job (.github/workflows/tests.yml, rust: toolchain:)"
   fi
-  rustc_version="$(cd "$ROOT/packages/laravel-capabilities-rust" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
+  rustc_version="$(cd "$CRATE_DIR" && rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
   if [[ "$rustc_version" != "$ci_toolchain" ]]; then
     fail "rustc ${rustc_version:-(not found)} does not match the CI Rust job's toolchain $ci_toolchain (run: rustup toolchain install $ci_toolchain --component rustfmt,clippy,llvm-tools-preview && rustup override set $ci_toolchain, in packages/laravel-capabilities-rust)"
   fi
-  if ! (cd "$ROOT/packages/laravel-capabilities-rust" && cargo llvm-cov --version >/dev/null 2>&1); then
+  if ! (cd "$CRATE_DIR" && cargo llvm-cov --version >/dev/null 2>&1); then
     fail "cargo llvm-cov not available (install cargo-llvm-cov and the llvm-tools-preview rustup component)"
   fi
 }
@@ -591,12 +601,26 @@ fi
 
 # The publish after the tag push needs a credential. Without one the tag would be
 # pushed and the crate left unpublished, so a real release refuses here instead.
+# It proves a token is present, not that it is valid or owns the crate.
+CARGO_CREDENTIALS="${CARGO_HOME:-$HOME/.cargo}/credentials.toml"
+
+# Exit 0 when file $1 has a non-empty token in its [registry] table (crates.io).
+crates_io_token_in() {
+  [[ -f "$1" ]] && awk '
+    /^[[:space:]]*\[/ { in_registry = ($0 ~ /^[[:space:]]*\[registry\][[:space:]]*(#.*)?$/); next }
+    in_registry && /^[[:space:]]*token[[:space:]]*=[[:space:]]*("[^"]+"|'"'"'[^'"'"']+'"'"')/ { found = 1 }
+    END { exit !found }
+  ' "$1"
+}
+
 crates_io_credential_present() {
-  [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]] || [[ -f "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ]]
+  [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]] \
+    || crates_io_token_in "$CARGO_CREDENTIALS" \
+    || crates_io_token_in "${CARGO_CREDENTIALS%.toml}"
 }
 
 if [[ "$DRY_RUN" -eq 0 ]] && ! crates_io_credential_present; then
-  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is not set and ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does not exist — run cargo login (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
+  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is empty and $CARGO_CREDENTIALS (or ${CARGO_CREDENTIALS%.toml}) has no [registry] token — run cargo login, or export CARGO_REGISTRY_TOKEN when cargo keeps the token in a credential provider (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
 fi
 
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------
@@ -609,6 +633,7 @@ About to run quality gates and release:
   commit: $HEAD_SHA ($HEAD_SHORT)
   branch: $BRANCH
   remote: origin (tag → package split + CLI release)
+  crates.io: cargo publish --locked laravel-capabilities ${NEW_TAG#v} after the tag push (cannot be deleted)
 EOF
   if [[ "$SQUASH" -eq 1 ]]; then
     cat <<EOF
@@ -707,7 +732,7 @@ run_rust_gates() {
   # COVERAGE_ALLOWLIST holds exactly one file: the adapter that implements the
   # crate's Db trait on Laravel for Rust's database layer.
   (
-    cd "$ROOT/packages/laravel-capabilities-rust"
+    cd "$CRATE_DIR"
     COVERAGE_ALLOWLIST='src/laravel_db\.rs'
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
@@ -722,7 +747,7 @@ run_rust_gates() {
 run_crate_publish_dry_run() {
   log "crates.io: cargo publish --dry-run --locked (packages and verifies the crate; uploads nothing)"
   (
-    cd "$ROOT/packages/laravel-capabilities-rust"
+    cd "$CRATE_DIR"
     cargo publish --dry-run --locked
   )
 }
@@ -820,15 +845,18 @@ fi
 
 # --- crates.io publish (after the tag push; never deletes or moves the tag) ---
 
-CRATE_DIR="$ROOT/packages/laravel-capabilities-rust"
-CRATE_PUBLISH_CMD="cd $CRATE_DIR && cargo publish --locked"
-log "Publishing laravel-capabilities ${NEW_TAG#v} to crates.io"
+# The rerun command checks out the tag first, so a retry uploads the tagged tree and
+# not whatever the checkout holds by then. It is printed before the publish starts, so
+# a release killed mid-publish still says what is owed.
+printf -v CRATE_PUBLISH_CMD 'git -C %q checkout --detach %q && cd %q && cargo publish --locked' \
+  "$ROOT" "$NEW_TAG" "$CRATE_DIR"
+log "Publishing laravel-capabilities ${NEW_TAG#v} to crates.io. Tag $NEW_TAG is pushed; if this publish does not finish, rerun with: $CRATE_PUBLISH_CMD"
 set +e
 (cd "$CRATE_DIR" && cargo publish --locked)
 publish_rc=$?
 set -e
 if [[ "$publish_rc" -ne 0 ]]; then
-  fail "cargo publish --locked failed (exit $publish_rc). Tag $NEW_TAG is already pushed to origin; do not delete, move or re-create it. Fix the cause, then rerun the publish with: $CRATE_PUBLISH_CMD"
+  fail "cargo publish --locked failed (exit $publish_rc). Tag $NEW_TAG is already pushed to origin; do not delete, move or re-create it. First check whether laravel-capabilities ${NEW_TAG#v} is already on crates.io (cargo info laravel-capabilities@${NEW_TAG#v}); if it is, the release is complete. Otherwise fix the cause outside the tagged tree (token, network, crates.io) and rerun the publish with: $CRATE_PUBLISH_CMD. If the fix needs a change to the tagged tree, do not publish ${NEW_TAG#v}: make the next patch release instead."
 fi
 
 cat <<EOF

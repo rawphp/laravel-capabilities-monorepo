@@ -703,6 +703,7 @@ run_fake_rust_gates() {
     fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
     log() { :; }
     ROOT="$1"
+    eval "$(grep -m1 '^CRATE_DIR=' "$RELEASE_SH")"
     PATH="$2"
     export FAKE_CARGO_LOG="$3" FAKE_CARGO_FAIL="${4:-}" FAKE_RUSTC_VERSION="${5:-$_ci_toolchain}" \
       FAKE_RUSTC_LOG="$3.rustc"
@@ -871,8 +872,15 @@ printf '\n==> crates.io publish\n'
 _tmp_cr="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crates.XXXXXX")"
 cleanup_tmp_cr() { rm -rf "$_tmp_cr"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs; cleanup_tmp_cr' EXIT
-mkdir -p "$_tmp_cr/bin" "$_tmp_cr/cargo-home-empty" "$_tmp_cr/cargo-home-login"
+mkdir -p "$_tmp_cr/bin" "$_tmp_cr/cargo-home-empty" "$_tmp_cr/cargo-home-login" \
+  "$_tmp_cr/cargo-home-other" "$_tmp_cr/cargo-home-legacy" "$_tmp_cr/home/.cargo"
 printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-login/credentials.toml"
+# A token for another registry only, and an empty [registry] table: no crates.io token.
+printf '[registry]\n\n[registries.internal]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-other/credentials.toml"
+# The legacy file name cargo still reads.
+printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-legacy/credentials"
+# The default $HOME/.cargo, used when CARGO_HOME is unset.
+printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/home/.cargo/credentials.toml"
 for _cr_tool in composer go gofmt; do
   printf '#!/usr/bin/env bash\nexit 0\n' >"$_tmp_cr/bin/$_cr_tool"
   chmod +x "$_tmp_cr/bin/$_cr_tool"
@@ -882,12 +890,13 @@ cat >"$_tmp_cr/bin/rustc" <<'EOF'
 printf 'rustc %s (0000000 2026-01-01)\n' "$FAKE_RUSTC_VERSION"
 EOF
 chmod +x "$_tmp_cr/bin/rustc"
-# One line per call: args|whether v0.1.1 is a local tag|whether origin has it.
+# One line per call: args|whether v0.1.1 is a local tag|whether origin has it|the
+# directory cargo runs in.
 cat >"$_tmp_cr/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 local_tag="$(git tag -l v0.1.1)"
 origin_tag="$(git ls-remote --tags origin refs/tags/v0.1.1 | wc -l | tr -d ' ')"
-printf '%s|local=%s|origin=%s\n' "$*" "${local_tag:-none}" "$origin_tag" >>"$FAKE_CARGO_LOG"
+printf '%s|local=%s|origin=%s|dir=%s\n' "$*" "${local_tag:-none}" "$origin_tag" "$(basename "$PWD")" >>"$FAKE_CARGO_LOG"
 if [[ -n "${FAKE_CARGO_FAIL:-}" && "$*" == "$FAKE_CARGO_FAIL" ]]; then
   exit 101
 fi
@@ -928,9 +937,10 @@ make_publish_fixture() {
   ) >/dev/null 2>&1
 }
 
-# Runs the fixture's release.sh. Args: fixture dir, cargo log, CARGO_HOME, token ("" =
-# unset), cargo args to fail on, release.sh args... Stdin is /dev/null. Sets _cr_rc,
-# _cr_out (stdout) and _cr_err (stderr).
+# Runs the fixture's release.sh. Args: fixture dir, cargo log, CARGO_HOME ("-" = unset,
+# with HOME=$_tmp_cr/home), CARGO_REGISTRY_TOKEN ("-" = unset; "" = set but empty), cargo
+# args to fail on, release.sh args... Stdin is /dev/null. Sets _cr_rc, _cr_out (stdout)
+# and _cr_err (stderr).
 run_publish_release() {
   local dir="$1" log="$2" cargo_home="$3" token="$4" failargs="$5"
   shift 5
@@ -938,9 +948,10 @@ run_publish_release() {
   set +e
   (
     cd "$dir/work"
-    unset CARGO_REGISTRY_TOKEN
-    if [[ -n "$token" ]]; then export CARGO_REGISTRY_TOKEN="$token"; fi
-    export CARGO_HOME="$cargo_home" PATH="$_tmp_cr/bin:$PATH" FAKE_CARGO_LOG="$log" \
+    unset CARGO_REGISTRY_TOKEN CARGO_HOME
+    if [[ "$token" != "-" ]]; then export CARGO_REGISTRY_TOKEN="$token"; fi
+    if [[ "$cargo_home" == "-" ]]; then export HOME="$_tmp_cr/home"; else export CARGO_HOME="$cargo_home"; fi
+    export PATH="$_tmp_cr/bin:$PATH" FAKE_CARGO_LOG="$log" \
       FAKE_CARGO_FAIL="$failargs" FAKE_RUSTC_VERSION="$_ci_toolchain"
     bash scripts/release.sh "$@" </dev/null >"$log.out" 2>"$log.err"
   )
@@ -955,7 +966,7 @@ origin_tag() { git -C "$1/work" ls-remote --tags origin refs/tags/v0.1.1 | awk '
 
 # (a) No credential: a real release refuses before the confirm and the --squash push.
 make_publish_fixture "$_tmp_cr/nocred"
-run_publish_release "$_tmp_cr/nocred" "$_tmp_cr/nocred.log" "$_tmp_cr/cargo-home-empty" "" "" patch
+run_publish_release "$_tmp_cr/nocred" "$_tmp_cr/nocred.log" "$_tmp_cr/cargo-home-empty" "-" "" patch
 if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
   && ! grep -q 'aborted' <<<"$_cr_err" && ! grep -q '^publish' "$_tmp_cr/nocred.log" \
   && [[ "$(origin_tag "$_tmp_cr/nocred")" == "none" ]]; then
@@ -967,7 +978,7 @@ fi
 make_publish_fixture "$_tmp_cr/nocred-squash" 1
 _cr_origin_before="$(git -C "$_tmp_cr/nocred-squash/origin.git" rev-parse main)"
 _cr_head_before="$(git -C "$_tmp_cr/nocred-squash/work" rev-parse HEAD)"
-run_publish_release "$_tmp_cr/nocred-squash" "$_tmp_cr/nocred-squash.log" "$_tmp_cr/cargo-home-empty" "" "" --yes --squash patch
+run_publish_release "$_tmp_cr/nocred-squash" "$_tmp_cr/nocred-squash.log" "$_tmp_cr/cargo-home-empty" "-" "" --yes --squash patch
 if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
   && [[ "$(git -C "$_tmp_cr/nocred-squash/origin.git" rev-parse main)" == "$_cr_origin_before" ]] \
   && [[ "$(git -C "$_tmp_cr/nocred-squash/work" rev-parse HEAD)" == "$_cr_head_before" ]] \
@@ -977,7 +988,7 @@ else
   fail_case "release.sh run: no crates.io credential refuses --yes --squash before the squash, its push and any gate" \
     "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600) cargo: $(tr '\n' ' ' <"$_tmp_cr/nocred-squash.log")"
 fi
-_ln_cred="$(release_line 'cargo login')"
+_ln_cred="$(release_line '^if \[\[ "\$DRY_RUN" -eq 0 \]\] && ! crates_io_credential_present; then$')"
 if [[ -n "$_ln_cred" && -n "$_ln_confirm" && -n "$_ln_squash" ]] \
   && (( _ln_cred < _ln_confirm && _ln_confirm < _ln_squash )); then
   pass "the crates.io credential check comes before the confirm and the --squash push"
@@ -986,23 +997,71 @@ else
     "lines: credential=$_ln_cred confirm=$_ln_confirm squash=$_ln_squash"
 fi
 
+# The check wants a crates.io token, not just a file: a credentials.toml holding only
+# another registry's token, or an empty CARGO_REGISTRY_TOKEN, is refused. Each refusal
+# case has its own fixture, so one that wrongly releases cannot break the next.
+make_publish_fixture "$_tmp_cr/cred-other"
+run_publish_release "$_tmp_cr/cred-other" "$_tmp_cr/cred-other.log" "$_tmp_cr/cargo-home-other" "-" "" --yes patch
+if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
+  && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-other.log"; then
+  pass "release.sh run: a credentials.toml with no [registry] token is refused like a missing credential"
+else
+  fail_case "release.sh run: a credentials.toml with no [registry] token is refused like a missing credential" \
+    "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
+fi
+make_publish_fixture "$_tmp_cr/cred-empty"
+run_publish_release "$_tmp_cr/cred-empty" "$_tmp_cr/cred-empty.log" "$_tmp_cr/cargo-home-empty" "" "" --yes patch
+if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
+  && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-empty.log"; then
+  pass "release.sh run: an empty CARGO_REGISTRY_TOKEN is refused like a missing credential"
+else
+  fail_case "release.sh run: an empty CARGO_REGISTRY_TOKEN is refused like a missing credential" \
+    "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
+fi
+# The legacy $CARGO_HOME/credentials file and the default $HOME/.cargo pass the check:
+# each run gets as far as the publish dry run, failed here to stop before the tag.
+make_publish_fixture "$_tmp_cr/cred"
+for _cr_case in "legacy:$_tmp_cr/cargo-home-legacy" "default-home:-"; do
+  run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-${_cr_case%%:*}.log" "${_cr_case#*:}" "-" \
+    "publish --dry-run --locked" --yes patch
+  if [[ "$_cr_rc" -ne 0 ]] && ! grep -q 'cargo login' <<<"$_cr_err" \
+    && grep -q '^publish --dry-run --locked|' "$_tmp_cr/cred-${_cr_case%%:*}.log"; then
+    pass "release.sh run: a [registry] token in the ${_cr_case%%:*} credentials file passes the check"
+  else
+    fail_case "release.sh run: a [registry] token in the ${_cr_case%%:*} credentials file passes the check" \
+      "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
+  fi
+done
+
+# The interactive confirm names the crates.io publish it authorises (stdin is
+# /dev/null, so the prompt reads nothing and the release stops there).
+run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-confirm.log" "$_tmp_cr/cargo-home-login" "-" "" patch
+if [[ "$_cr_rc" -ne 0 ]] && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-confirm.log" \
+  && sed -n '/^About to run quality gates and release:/,$p' <<<"$_cr_out" \
+    | grep -qF 'crates.io: cargo publish --locked laravel-capabilities 0.1.1 after the tag push'; then
+  pass "release.sh run: the confirm block names the crates.io publish"
+else
+  fail_case "release.sh run: the confirm block names the crates.io publish" \
+    "rc=$_cr_rc stdout: $(tr '\n' '|' <<<"$_cr_out" | tail -c 600)"
+fi
+
 # --dry-run skips the credential check; (b) its gates end with the publish dry run, and
 # (c) it never publishes.
 make_publish_fixture "$_tmp_cr/dry"
-run_publish_release "$_tmp_cr/dry" "$_tmp_cr/dry.log" "$_tmp_cr/cargo-home-empty" "" "" --dry-run --skip-php --skip-cli patch
+run_publish_release "$_tmp_cr/dry" "$_tmp_cr/dry.log" "$_tmp_cr/cargo-home-empty" "-" "" --dry-run --skip-php --skip-cli patch
 _cr_last="$(tail -1 "$_tmp_cr/dry.log")"
-if [[ "$_cr_rc" -eq 0 ]] && [[ "$_cr_last" == "publish --dry-run --locked|local=none|origin=0" ]] \
+if [[ "$_cr_rc" -eq 0 ]] && [[ "$_cr_last" == "publish --dry-run --locked|local=none|origin=0|dir=laravel-capabilities-rust" ]] \
   && grep -q '^llvm-cov --features' "$_tmp_cr/dry.log" \
   && [[ "$(grep -c '^publish' "$_tmp_cr/dry.log")" -eq 1 ]] \
   && [[ -z "$(git -C "$_tmp_cr/dry/work" tag -l v0.1.1)" ]]; then
-  pass "release.sh run: --dry-run with no credential runs cargo publish --dry-run --locked after the Rust gates and never publishes"
+  pass "release.sh run: --dry-run with no credential runs cargo publish --dry-run --locked in the crate dir after the Rust gates and never publishes"
 else
-  fail_case "release.sh run: --dry-run with no credential runs cargo publish --dry-run --locked after the Rust gates and never publishes" \
+  fail_case "release.sh run: --dry-run with no credential runs cargo publish --dry-run --locked in the crate dir after the Rust gates and never publishes" \
     "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600) cargo: $(tr '\n' ' ' <"$_tmp_cr/dry.log")"
 fi
 
 # (d) --skip-rust also skips the publish dry run.
-run_publish_release "$_tmp_cr/dry" "$_tmp_cr/dry-skip.log" "$_tmp_cr/cargo-home-empty" "" "" --dry-run --skip-php --skip-cli --skip-rust patch
+run_publish_release "$_tmp_cr/dry" "$_tmp_cr/dry-skip.log" "$_tmp_cr/cargo-home-empty" "-" "" --dry-run --skip-php --skip-cli --skip-rust patch
 if [[ "$_cr_rc" -eq 0 ]] && [[ ! -s "$_tmp_cr/dry-skip.log" ]]; then
   pass "release.sh run: --dry-run --skip-rust skips the publish dry run"
 else
@@ -1012,7 +1071,7 @@ fi
 
 # (b) A failing publish dry run stops before the tag.
 make_publish_fixture "$_tmp_cr/dryfail"
-run_publish_release "$_tmp_cr/dryfail" "$_tmp_cr/dryfail.log" "$_tmp_cr/cargo-home-login" "" "publish --dry-run --locked" --yes patch
+run_publish_release "$_tmp_cr/dryfail" "$_tmp_cr/dryfail.log" "$_tmp_cr/cargo-home-login" "-" "publish --dry-run --locked" --yes patch
 if [[ "$_cr_rc" -ne 0 ]] && [[ -z "$(git -C "$_tmp_cr/dryfail/work" tag -l v0.1.1)" ]] \
   && [[ "$(origin_tag "$_tmp_cr/dryfail")" == "none" ]] \
   && [[ "$(grep -c '^publish' "$_tmp_cr/dryfail.log")" -eq 1 ]]; then
@@ -1025,15 +1084,16 @@ fi
 # (b)+(c) A real release with credentials.toml: the dry run before the tag exists,
 # cargo publish --locked only once origin has the tag, and last.
 make_publish_fixture "$_tmp_cr/real"
-run_publish_release "$_tmp_cr/real" "$_tmp_cr/real.log" "$_tmp_cr/cargo-home-login" "" "" --yes patch
+run_publish_release "$_tmp_cr/real" "$_tmp_cr/real.log" "$_tmp_cr/cargo-home-login" "-" "" --yes patch
 _cr_publishes="$(grep '^publish' "$_tmp_cr/real.log" || true)"
 if [[ "$_cr_rc" -eq 0 ]] \
-  && [[ "$_cr_publishes" == $'publish --dry-run --locked|local=none|origin=0\npublish --locked|local=v0.1.1|origin=1' ]] \
-  && [[ "$(tail -1 "$_tmp_cr/real.log")" == "publish --locked|local=v0.1.1|origin=1" ]] \
-  && grep -qF 'crates.io: laravel-capabilities 0.1.1' <<<"$_cr_out"; then
-  pass "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked after the tag push"
+  && [[ "$_cr_publishes" == $'publish --dry-run --locked|local=none|origin=0|dir=laravel-capabilities-rust\npublish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust' ]] \
+  && [[ "$(tail -1 "$_tmp_cr/real.log")" == "publish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust" ]] \
+  && grep -qF 'crates.io: laravel-capabilities 0.1.1' <<<"$_cr_out" \
+  && grep -qF "rerun with: git -C $_tmp_cr/real/work checkout --detach v0.1.1 && cd $_tmp_cr/real/work/packages/laravel-capabilities-rust && cargo publish --locked" <<<"$_cr_out"; then
+  pass "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked in the crate dir after the tag push, printing the rerun command first"
 else
-  fail_case "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked after the tag push" \
+  fail_case "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked in the crate dir after the tag push, printing the rerun command first" \
     "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600) cargo: $(tr '\n' ' ' <"$_tmp_cr/real.log")"
 fi
 
@@ -1045,21 +1105,39 @@ _cr_tag_local="$(git -C "$_tmp_cr/pubfail/work" rev-parse -q --verify refs/tags/
 _cr_tag_origin="$(origin_tag "$_tmp_cr/pubfail")"
 if [[ "$_cr_rc" -ne 0 ]] && [[ "$_cr_tag_local" != "none" && "$_cr_tag_local" == "$_cr_tag_origin" ]] \
   && grep -q 'already pushed' <<<"$_cr_err" \
-  && grep -qF "cd $_tmp_cr/pubfail/work/packages/laravel-capabilities-rust && cargo publish --locked" <<<"$_cr_err"; then
+  && [[ "$(tail -1 "$_tmp_cr/pubfail.log")" == "publish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust" ]] \
+  && grep -qF "git -C $_tmp_cr/pubfail/work checkout --detach v0.1.1 && cd $_tmp_cr/pubfail/work/packages/laravel-capabilities-rust && cargo publish --locked" <<<"$_cr_err" \
+  && grep -qF 'next patch release' <<<"$_cr_err" && grep -qF 'already on crates.io' <<<"$_cr_err"; then
   pass "release.sh run: a failing cargo publish --locked exits non-zero, prints the rerun command and leaves the pushed tag"
 else
   fail_case "release.sh run: a failing cargo publish --locked exits non-zero, prints the rerun command and leaves the pushed tag" \
     "rc=$_cr_rc local=$_cr_tag_local origin=$_cr_tag_origin stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
 fi
 
-# (e) --help and the header comment list the gate and the publish step.
-_cr_help="$(bash "$RELEASE_SH" --help)"
+# A rejected tag push never reaches cargo publish --locked: no crates.io version without
+# a tag on origin.
+make_publish_fixture "$_tmp_cr/pushfail"
+printf '#!/usr/bin/env bash\nwhile read -r _old _new ref; do\n  [[ "$ref" == refs/tags/* ]] && exit 1\ndone\nexit 0\n' \
+  >"$_tmp_cr/pushfail/origin.git/hooks/pre-receive"
+chmod +x "$_tmp_cr/pushfail/origin.git/hooks/pre-receive"
+run_publish_release "$_tmp_cr/pushfail" "$_tmp_cr/pushfail.log" "$_tmp_cr/cargo-home-login" "-" "" --yes patch
+if [[ "$_cr_rc" -ne 0 ]] && [[ "$(grep '^publish' "$_tmp_cr/pushfail.log" | cut -d'|' -f1)" == "publish --dry-run --locked" ]] \
+  && [[ "$(origin_tag "$_tmp_cr/pushfail")" == "none" ]] \
+  && [[ -z "$(git -C "$_tmp_cr/pushfail/work" tag -l v0.1.1)" ]]; then
+  pass "release.sh run: a rejected tag push stops the release before cargo publish --locked"
+else
+  fail_case "release.sh run: a rejected tag push stops the release before cargo publish --locked" \
+    "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600) cargo: $(tr '\n' ' ' <"$_tmp_cr/pushfail.log")"
+fi
+
+# (e) --help's Quality gates block and the header comment list the gate and the publish step.
+_cr_help="$(bash "$RELEASE_SH" --help | sed -n '/^Quality gates/,/^$/p')"
 _cr_header="$(sed -n '1,/^set -euo pipefail$/p' "$RELEASE_SH")"
 if grep -qF 'cargo publish --dry-run --locked' <<<"$_cr_help" && grep -qF 'cargo publish --locked' <<<"$_cr_help" \
   && grep -qF 'cargo publish --dry-run --locked' <<<"$_cr_header" && grep -qF 'cargo publish --locked' <<<"$_cr_header"; then
-  pass "--help and the header comment list cargo publish --dry-run --locked and cargo publish --locked"
+  pass "--help's Quality gates block and the header comment list cargo publish --dry-run --locked and cargo publish --locked"
 else
-  fail_case "--help and the header comment list cargo publish --dry-run --locked and cargo publish --locked" "missing from --help or the header"
+  fail_case "--help's Quality gates block and the header comment list cargo publish --dry-run --locked and cargo publish --locked" "missing from --help's Quality gates block or the header"
 fi
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"
