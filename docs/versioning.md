@@ -22,7 +22,7 @@ Source of truth for day-to-day development is this monorepo. Publication of pack
 
 | Trigger | What happens |
 |---|---|
-| Push to monorepo `main` | [`.github/workflows/split-packages.yml`](../.github/workflows/split-packages.yml) rsyncs each `packages/<name>/` tree into the matching public repo’s `main` (package root becomes repo root). Package-root `tests/` (PHP and the Rust crate) and `phpunit.xml` are excluded: the unit suites only run in the monorepo |
+| Push to monorepo `main` | [`.github/workflows/split-packages.yml`](../.github/workflows/split-packages.yml) rsyncs each `packages/<name>/` tree into the matching public repo’s `main` (package root becomes repo root). Package-root `tests/` (PHP and the Rust crate) and `phpunit.xml` are excluded: the unit suites only run in the monorepo. The excludes live in [`scripts/mirror-package.sh`](../scripts/mirror-package.sh); the `rust-mirror` job in `tests.yml`, which the split runs first, builds a consumer of that mirror as a Cargo git dependency (`scripts/check-rust-mirror.sh`) |
 | Push monorepo tag `v*` | Same workflow force-updates that tag on **each** package remote (for Packagist / releases). The tag points at a sync commit built off to the side of package-remote `main` (parent: that `main`); a tag run **never** moves package `main`, so a tag cut off monorepo `main` (hotfix) cannot roll `dev-main` back |
 | Manual | `workflow_dispatch` on the same workflow — only from `main` (syncs `main`) or a `v*` tag (re-publishes that tag); any other ref is a no-op |
 

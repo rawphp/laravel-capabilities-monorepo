@@ -102,17 +102,8 @@ jobs:
 
           # Replace tracked tree with monorepo package contents (keep .git).
           find "$work" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          # dist/ is GoReleaser / local build output (untracked); never mirror it.
-          rsync -a --delete \
-            --exclude '.git' \
-            --exclude 'vendor/' \
-            --exclude 'node_modules/' \
-            --exclude 'dist/' \
-            --exclude 'coverage/' \
-            --exclude '.phpunit.result.cache' \
-            --exclude '/tests/' \
-            --exclude '/phpunit.xml' \
-            "${PACKAGE_PATH}/" "$work/"
+          # The excludes live in the script; CI's rust-mirror job builds the crate from it.
+          bash scripts/mirror-package.sh "$PACKAGE_PATH" "$work"
 
           git -C "$work" config user.name "github-actions[bot]"
           git -C "$work" config user.email "41898282+github-actions[bot]@users.noreply.github.com"

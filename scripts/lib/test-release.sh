@@ -14,6 +14,7 @@
 #   6. CHANGELOG readiness and the Rust crate version (Cargo.toml [package] version and
 #      its Cargo.lock entry follow the tag; a real release refuses, a dry run warns)
 #   7. Every package in the split matrix ships LICENSE and a SECURITY.md naming its repo
+#   8. The split and the CI rust-mirror job share scripts/mirror-package.sh
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -836,6 +837,27 @@ while read -r _sp_path _sp_repo; do
     fail_case "$_sp_name" "missing LICENSE, its MIT line, SECURITY.md or its link to $_sp_repo"
   fi
 done <<<"$_split_pairs"
+
+# 8. The split mirrors through scripts/mirror-package.sh, and CI's rust-mirror job builds
+#    the crate from that same script, so the build check sees the file set the split ships.
+printf '\n==> the split and the CI rust-mirror job share one mirror script\n'
+if grep -q '^ *bash scripts/mirror-package.sh "\$PACKAGE_PATH" "\$work"$' "$_split_yml" \
+  && ! grep -q 'rsync' "$_split_yml"; then
+  pass "split-packages.yml mirrors with scripts/mirror-package.sh and no rsync of its own"
+else
+  fail_case "split-packages.yml mirrors with scripts/mirror-package.sh and no rsync of its own" "no mirror-package.sh call, or an inline rsync, in $_split_yml"
+fi
+_ci_mirror_job="$(awk '
+  /^  rust-mirror:/ { in_job = 1; next }
+  in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+  in_job { print }
+' "$ROOT/.github/workflows/tests.yml")"
+if grep -q '^ *run: bash scripts/check-rust-mirror.sh$' <<<"$_ci_mirror_job" \
+  && grep -q 'mirror-package.sh' "$ROOT/scripts/check-rust-mirror.sh"; then
+  pass "CI rust-mirror job builds the crate from scripts/mirror-package.sh's output"
+else
+  fail_case "CI rust-mirror job builds the crate from scripts/mirror-package.sh's output" "rust-mirror job or its mirror-package.sh call missing"
+fi
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then

@@ -166,3 +166,21 @@ jobs:
         env:
           COVERAGE_ALLOWLIST: 'src/laravel_db\.rs'
         run: cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
+
+  # The crate as apps install it: the split's mirror of packages/laravel-capabilities-rust
+  # (tests/ stripped, outside the monorepo) built as a Cargo git dependency. The split
+  # workflow runs this file before it pushes, so a mirror that does not build never ships.
+  rust-mirror:
+    name: Rust crate builds from its split mirror (git dependency)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust 1.100.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Build a consumer of the mirrored crate (scripts/check-rust-mirror.sh)
+        run: bash scripts/check-rust-mirror.sh
