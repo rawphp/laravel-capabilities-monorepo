@@ -10,18 +10,19 @@ How Laravel Capabilities packages are versioned and how consumers install them *
 | Messaging | `packages/laravel-capabilities-messaging` | [rawphp/laravel-capabilities-messaging](https://github.com/rawphp/laravel-capabilities-messaging) | Composer `rawphp/laravel-capabilities-messaging` | [CHANGELOG](../packages/laravel-capabilities-messaging/CHANGELOG.md) |
 | AI turns | `packages/laravel-capabilities-ai` | [rawphp/laravel-capabilities-ai](https://github.com/rawphp/laravel-capabilities-ai) | Composer `rawphp/laravel-capabilities-ai` | [CHANGELOG](../packages/laravel-capabilities-ai/CHANGELOG.md) |
 | Product CLI | `packages/capabilities-cli` | [rawphp/capabilities-cli](https://github.com/rawphp/capabilities-cli) | Go module + binary `capabilities` | [CHANGELOG](../packages/capabilities-cli/CHANGELOG.md) |
+| Rust crate | `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | Cargo git dependency `laravel-capabilities` | [CHANGELOG](../packages/laravel-capabilities-rust/CHANGELOG.md) |
 
 Release notes live **per package**, Keep a Changelog style, with an `[Unreleased]` section and a pre-stable `0.x` note until `1.0.0`.
 
 **Umbrella:** this monorepo is not an install target. Product boundaries per package: root [README — Scope](../README.md#scope-product-boundary).
 
-## Monorepo → four package remotes (on push)
+## Monorepo → five package remotes (on push)
 
 Source of truth for day-to-day development is this monorepo. Publication of package trees is automated:
 
 | Trigger | What happens |
 |---|---|
-| Push to monorepo `main` | [`.github/workflows/split-packages.yml`](../.github/workflows/split-packages.yml) rsyncs each `packages/<name>/` tree into the matching public repo’s `main` (package root becomes repo root). PHP package-root `tests/` and `phpunit.xml` are excluded: the unit suite only runs in the monorepo |
+| Push to monorepo `main` | [`.github/workflows/split-packages.yml`](../.github/workflows/split-packages.yml) rsyncs each `packages/<name>/` tree into the matching public repo’s `main` (package root becomes repo root). Package-root `tests/` (PHP and the Rust crate) and `phpunit.xml` are excluded: the unit suites only run in the monorepo. The excludes live in [`scripts/mirror-package.sh`](../scripts/mirror-package.sh); the `rust-mirror` job in `tests.yml`, which the split runs first, builds a consumer of that mirror as a Cargo git dependency (`scripts/check-rust-mirror.sh`) |
 | Push monorepo tag `v*` | Same workflow force-updates that tag on **each** package remote (for Packagist / releases). The tag points at a sync commit built off to the side of package-remote `main` (parent: that `main`); a tag run **never** moves package `main`, so a tag cut off monorepo `main` (hotfix) cannot roll `dev-main` back |
 | Manual | `workflow_dispatch` on the same workflow — only from `main` (syncs `main`) or a `v*` tag (re-publishes that tag); any other ref is a no-op |
 
@@ -65,6 +66,7 @@ Setup (repo secrets / empty package remotes) is documented in the workflow file 
 |---|---|
 | Preflight | `main`/`master` only, clean tree, fetch tags, `HEAD` vs `origin` rules |
 | Version | `patch` / `minor` / `major` / explicit `vX.Y.Z` (first release: patch/minor → `v0.1.0`) |
+| Release notes + crate version | Every `packages/*/CHANGELOG.md` has exactly one `## [Unreleased]` and a `## [X.Y.Z]` section for the tag; `packages/laravel-capabilities-rust/Cargo.toml` `[package]` version and its `Cargo.lock` `laravel-capabilities` entry both read `X.Y.Z`. A real release refuses before the confirm and the `--squash` push; `--dry-run` only warns |
 | Rust preflight | Unless `--skip-rust` (dry-run only): `cargo` and `cargo llvm-cov` on `PATH`, and `rustc` in `packages/laravel-capabilities-rust` is exactly the toolchain the CI Rust job pins. Runs before the confirm and the `--squash` push |
 | Optional `--squash` | Fold the commits not yet on origin (`origin/<branch>..HEAD`, e.g. the CHANGELOG promotion) into one clean commit (`-m` message) and push the branch as a fast-forward. Refuses when nothing is unpushed; history already on origin is never rewritten, and the script never force-pushes |
 | Gates | `composer format:test` (Pint) + `composer analyse` (PHPStan) + `composer test` (core + messaging + AI Pest) + `gofmt -l` + `composer test:cli` (`go test ./...`), with no PHP or Go coverage floor (CI enforced those on the PR). Then the CI Rust job's commands in `packages/laravel-capabilities-rust`: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test` (each plain and with `--features mysql,postgres,sqlite`), and `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95` |
@@ -170,6 +172,14 @@ go build -o capabilities ./cmd/capabilities
 
 Install from module path / built binary — not Composer. See the CLI package README.
 
+### Rust crate
+
+```bash
+cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
+```
+
+A Cargo git dependency on the package remote, pinned to a monorepo release tag. Tags on the package remote start with the release after v0.13.0; v0.13.0 itself is tagged only on the monorepo (`--git https://github.com/rawphp/laravel-capabilities-monorepo --tag v0.13.0`). The crate is not published to crates.io. See the crate README.
+
 ## Composer version field and branch-alias
 
 | Mechanism | Policy |
@@ -240,7 +250,7 @@ Per package `CHANGELOG.md`:
 4. Keep the **`## [0.x] — pre-stable`** policy banner until `1.0.0` is intentional.
 5. Update footer compare/release links only after the tag exists on the **package** remote.
 
-`scripts/release.sh` checks the structure before tagging: a real release refuses when any `packages/*/CHANGELOG.md` does not have exactly one `## [Unreleased]` or has no `## [0.Y.Z]` section for the tag it is about to cut (`--dry-run` only warns). Commit and push the promotion first.
+`scripts/release.sh` checks the structure before tagging: a real release refuses when any `packages/*/CHANGELOG.md` does not have exactly one `## [Unreleased]` or has no `## [0.Y.Z]` section for the tag it is about to cut (`--dry-run` only warns). It refuses the same way when the Rust crate's `Cargo.toml` `[package]` version or its `Cargo.lock` `laravel-capabilities` entry is not the tag without its `v`: set `version = "0.Y.Z"` and run `cargo update -p laravel-capabilities --offline` in `packages/laravel-capabilities-rust`, in the same promotion commit. Commit and push the promotion first.
 
 **Hotfix tags:** a tag cut off `main` (e.g. `v0.5.3` on a fix branch) is outside `scripts/release.sh`. The split publishes it as a tag only; package `main` does not move. `release.sh` still bumps from the global max tag (so the next patch after `v0.5.3` is `v0.5.4`), but takes the commit range from the latest tag reachable from HEAD (`v0.5.2`), since the hotfix tag is not in `main`'s history.
 

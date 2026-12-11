@@ -15,10 +15,15 @@ dataset('php packages', [
 
 it('split excludes monorepo-only test scaffolding from PHP package remotes', function () {
     $workflow = (string) file_get_contents(A::MONOREPO_ROOT.'/.github/workflows/split-packages.yml');
+    $mirror = (string) file_get_contents(A::MONOREPO_ROOT.'/scripts/mirror-package.sh');
+
+    // The split copies each package through the shared mirror script, which holds the excludes.
+    expect($workflow)->toContain('bash scripts/mirror-package.sh "$PACKAGE_PATH" "$work"')
+        ->and($workflow)->not->toContain('rsync');
 
     // Root-anchored so only the package-root suite is dropped (CLI *_test.go stays).
-    expect($workflow)->toContain("--exclude '/tests/'")
-        ->and($workflow)->toContain("--exclude '/phpunit.xml'");
+    expect($mirror)->toContain("--exclude '/tests/'")
+        ->and($mirror)->toContain("--exclude '/phpunit.xml'");
 });
 
 it('package composer.json carries no test script or test-only autoload', function (string $package) {

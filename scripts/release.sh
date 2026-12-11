@@ -3,7 +3,7 @@
 #
 # Source of truth for day-to-day work is this monorepo. Publication path:
 #   monorepo tag v*  →  .github/workflows/split-packages.yml
-#     → mirrors packages/* to public remotes (core, messaging, AI, CLI)
+#     → mirrors packages/* to public remotes (core, messaging, AI, CLI, Rust crate)
 #     → capabilities-cli package-owned GoReleaser builds GitHub Release binaries
 #
 # This script never force-pushes. Real releases require HEAD == origin/$BRANCH
@@ -21,6 +21,7 @@
 # Flow:
 #   preflight (main/master + clean + fetch tags/branch + HEAD/origin rules) →
 #   version resolve → CHANGELOG readiness (every package has ## [X.Y.Z]) →
+#   Rust crate version (Cargo.toml + Cargo.lock say X.Y.Z) →
 #   plan (commits-since / empty-range refuse) →
 #   (confirm if interactive) → optional --squash (soft-reset + fast-forward push) →
 #   gates → porcelain re-check → tag → push tag (and branch if not already equal)
@@ -367,6 +368,37 @@ changelog_problems() {
   done
 }
 
+# Print one line per Rust crate file whose version is not tag $2 (X.Y.Z, no "v"):
+# the [package] version in packages/laravel-capabilities-rust/Cargo.toml, and the
+# crate's own laravel-capabilities entry in its Cargo.lock. The crate version
+# follows the lockstep monorepo tag. Empty output means ready. Root is $1.
+crate_version_problems() {
+  local root="$1" version="$2" rel="packages/laravel-capabilities-rust" found
+  found="$(awk '
+    /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); next }
+    section == "[package]" && /^[[:space:]]*version[[:space:]]*=/ {
+      v = $0; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v); print v; exit
+    }
+  ' "$root/$rel/Cargo.toml" 2>/dev/null || true)"
+  if [[ -z "$found" ]]; then
+    printf '%s/Cargo.toml: no [package] version (expected %s)\n' "$rel" "$version"
+  elif [[ "$found" != "$version" ]]; then
+    printf '%s/Cargo.toml: [package] version is %s (expected %s)\n' "$rel" "$found" "$version"
+  fi
+  found="$(awk '
+    /^\[\[package\]\]/ { name = ""; next }
+    /^name = / { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name); next }
+    name == "laravel-capabilities" && /^version = / {
+      v = $0; sub(/^version = "/, "", v); sub(/"$/, "", v); print v; exit
+    }
+  ' "$root/$rel/Cargo.lock" 2>/dev/null || true)"
+  if [[ -z "$found" ]]; then
+    printf '%s/Cargo.lock: no laravel-capabilities entry (expected %s)\n' "$rel" "$version"
+  elif [[ "$found" != "$version" ]]; then
+    printf '%s/Cargo.lock: laravel-capabilities version is %s (expected %s)\n' "$rel" "$found" "$version"
+  fi
+}
+
 CURRENT_TAG="$(latest_tag)"
 if [[ -z "$CURRENT_TAG" ]]; then
   log "No existing v* tags — first release"
@@ -404,6 +436,17 @@ if [[ -n "$CHANGELOG_PROBLEMS" ]]; then
     fail "package CHANGELOGs not ready for $NEW_TAG — add a ## [${NEW_TAG#v}] - YYYY-MM-DD section to each (promote [Unreleased], or \"No changes.\")"
   fi
   log "warning: package CHANGELOGs not ready for $NEW_TAG (a real release would refuse)"
+fi
+
+# The Rust crate's version follows the tag (docs/versioning.md). Set it and refresh
+# the lockfile entry in the same promotion commit as the CHANGELOGs.
+CRATE_VERSION_PROBLEMS="$(crate_version_problems "$ROOT" "${NEW_TAG#v}")"
+if [[ -n "$CRATE_VERSION_PROBLEMS" ]]; then
+  printf '%s\n' "$CRATE_VERSION_PROBLEMS" | sed 's/^/  /' >&2
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    fail "Rust crate version not ready for $NEW_TAG — set version = \"${NEW_TAG#v}\" in packages/laravel-capabilities-rust/Cargo.toml and the laravel-capabilities entry in packages/laravel-capabilities-rust/Cargo.lock to ${NEW_TAG#v} (cargo update -p laravel-capabilities --offline in the crate dir)"
+  fi
+  log "warning: Rust crate version not ready for $NEW_TAG (a real release would refuse)"
 fi
 
 # --- plan (before confirm / gates) --------------------------------------------
@@ -732,7 +775,7 @@ Released $NEW_TAG → origin
 
 Next:
   - GitHub Actions: Tests (via split) → Split packages
-  - Package remotes: rawphp/laravel-capabilities, -messaging, -ai, capabilities-cli
+  - Package remotes: rawphp/laravel-capabilities, -messaging, -ai, capabilities-cli, laravel-capabilities-rust
   - CLI binaries: rawphp/capabilities-cli Releases (GoReleaser after tag mirror)
   - Packagist: still human checklist (docs/versioning.md) — not automated here
 EOF

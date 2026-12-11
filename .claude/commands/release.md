@@ -74,17 +74,22 @@ Tell the user:
 
 If they have not already approved shipping, ask once and wait.
 
-### 3. Promote package CHANGELOGs (required)
+### 3. Promote package CHANGELOGs and the Rust crate version (required)
 
 `scripts/release.sh` refuses a real release unless **every** `packages/*/CHANGELOG.md` has exactly one `## [Unreleased]` and a `## [X.Y.Z] - YYYY-MM-DD` section for the new tag (no leading `v`). See `docs/versioning.md` → "CHANGELOG ↔ tag handoff".
 
-For each of the four package CHANGELOGs:
+For each of the five package CHANGELOGs:
 
 1. Move the `## [Unreleased]` bullets into a new `## [X.Y.Z] - YYYY-MM-DD` section directly below it (today's date).
 2. If the package has no entries, write `No changes.` under the new section — every package gets one (lockstep tags).
 3. Leave one empty `## [Unreleased]` on top.
 
-Then commit (`docs: promote CHANGELOGs for vX.Y.Z`) and push `main`, so HEAD == `origin/main` before the script runs (or let `--squash` fold the promotion into the release commit). `./scripts/release.sh --dry-run` warns about any CHANGELOG that is not ready.
+Then set the Rust crate's version to the tag without its `v`. `scripts/release.sh` also refuses a real release when `packages/laravel-capabilities-rust/Cargo.toml` or its `Cargo.lock` says another version:
+
+1. In `packages/laravel-capabilities-rust/Cargo.toml`, set the `[package]` `version = "X.Y.Z"`.
+2. Refresh its lockfile entry: `cargo update -p laravel-capabilities --offline` in `packages/laravel-capabilities-rust`.
+
+The CHANGELOGs, `Cargo.toml` and `Cargo.lock` go in the same promotion commit. Then commit (`docs: promote CHANGELOGs for vX.Y.Z`) and push `main`, so HEAD == `origin/main` before the script runs (or let `--squash` fold the promotion into the release commit). `./scripts/release.sh --dry-run` warns about any CHANGELOG or crate version that is not ready.
 
 ### 4. Run the release script
 

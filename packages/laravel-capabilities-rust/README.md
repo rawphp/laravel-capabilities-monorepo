@@ -2,7 +2,7 @@
 
 Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
 
-The crate is pre-stable (0.x), and it is not published to crates.io. Apps install it from the monorepo with a Cargo git dependency.
+The crate is pre-stable (0.x), and it is not published to crates.io. Apps install it with a Cargo git dependency on [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust).
 
 | | |
 |---|---|
@@ -31,10 +31,10 @@ The idempotency identity (actor type, actor id, capability and key) compares byt
 ### 1. Add the crate
 
 ```sh
-cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --features mysql
+cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
 ```
 
-Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. For a reproducible build, pin the dependency to a tag or revision (`--tag` or `--rev`).
+Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Replace `vX.Y.Z` with a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages. `--rev` pins a single commit instead. Tags on this repo start with the release after v0.13.0. v0.13.0 itself is tagged only on the monorepo: `cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --tag v0.13.0 --features mysql`.
 
 ### 2. Register the provider
 

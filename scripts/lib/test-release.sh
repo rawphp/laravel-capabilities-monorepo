@@ -11,6 +11,10 @@
 #      run before the tag; rust_preflight + run_rust_gates against a fake cargo and
 #      rustc (order, stop on failure, refusals incl. a rustc other than the one CI
 #      pins, all before the confirm and the --squash push)
+#   6. CHANGELOG readiness and the Rust crate version (Cargo.toml [package] version and
+#      its Cargo.lock entry follow the tag; a real release refuses, a dry run warns)
+#   7. Every package in the split matrix ships LICENSE and a SECURITY.md naming its repo
+#   8. The split and the CI rust-mirror job share scripts/mirror-package.sh
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -465,6 +469,133 @@ else
   fail_case "release.sh checks CHANGELOG readiness for the new tag" "changelog_problems not called on ROOT"
 fi
 
+printf '\n-- Rust crate version (Cargo.toml + Cargo.lock follow the tag) --\n'
+# shellcheck disable=SC1090
+eval "$(extract_fn crate_version_problems)" 2>/dev/null || true
+_tmp_cv="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crate-version.XXXXXX")"
+cleanup_tmp_cv() { rm -rf "$_tmp_cv"; }
+trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv' EXIT
+_cv_crate="$_tmp_cv/packages/laravel-capabilities-rust"
+mkdir -p "$_cv_crate"
+# $1 = [package] version, $2 = the crate's own Cargo.lock entry version; "-" leaves that
+# line (or lock entry) out. A table above [package] and lock entries above the crate's
+# own carry the tag version too, and the parsers stop at their first hit, so only the
+# right lines count.
+write_crate_fixture() {
+  local toml_ver="" lock_entry=""
+  [[ "$1" == "-" ]] || toml_ver="$(printf 'version = "%s"\n' "$1")"
+  [[ "$2" == "-" ]] || lock_entry="$(printf '[[package]]\nname = "laravel-capabilities"\nversion = "%s"\ndependencies = [\n "serde",\n]\n' "$2")"
+  printf '[workspace.package]\nversion = "0.6.0"\n\n[package]\nname = "laravel-capabilities"\n%s\nedition = "2024"\n\n[dependencies.serde]\nversion = "0.6.0"\n' \
+    "$toml_ver" > "$_cv_crate/Cargo.toml"
+  printf 'version = 4\n\n[[package]]\nname = "laravel"\nversion = "0.6.0"\n\n[[package]]\nname = "laravel-capabilities-x"\nversion = "0.6.0"\n\n%s\n\n[[package]]\nname = "serde"\nversion = "0.6.0"\n' \
+    "$lock_entry" > "$_cv_crate/Cargo.lock"
+}
+if declare -F crate_version_problems >/dev/null; then
+  write_crate_fixture 0.6.0 0.6.0
+  assert_eq "crate version ready: Cargo.toml and Cargo.lock both say 0.6.0" "" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.1.0 0.6.0
+  assert_eq "crate version refuse: Cargo.toml [package] version differs from the tag" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.6.0 0.1.0
+  assert_eq "crate version refuse: Cargo.lock laravel-capabilities entry differs from the tag" \
+    "packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.1.0 0.1.0
+  assert_eq "crate version refuse: both files differ, one line each" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+  write_crate_fixture 0x6x0 0x6x0
+  assert_eq "crate version dots are literal" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0x6x0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0x6x0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+  write_crate_fixture - -
+  assert_eq "crate version refuse: no [package] version and no laravel-capabilities lock entry, decoys at the tag version" \
+    "packages/laravel-capabilities-rust/Cargo.toml: no [package] version (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: no laravel-capabilities entry (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+  rm -f "$_cv_crate/Cargo.toml" "$_cv_crate/Cargo.lock"
+  assert_eq "crate version refuse: missing Cargo.toml and Cargo.lock" \
+    "packages/laravel-capabilities-rust/Cargo.toml: no [package] version (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: no laravel-capabilities entry (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+else
+  fail_case "crate_version_problems prints one line per Rust crate version mismatch" "crate_version_problems() missing from release.sh"
+fi
+
+if grep -q 'crate_version_problems "\$ROOT"' "$RELEASE_SH"; then
+  pass "release.sh checks the Rust crate version for the new tag"
+else
+  fail_case "release.sh checks the Rust crate version for the new tag" "crate_version_problems not called on ROOT"
+fi
+# A real release refuses (fail) and a dry run only warns, as for CHANGELOGs; the
+# check runs before the confirm prompt and the --squash reset/push.
+_cv_block="$(awk '/^CRATE_VERSION_PROBLEMS=/ { on = 1 } on { print } on && /^fi$/ { exit }' "$RELEASE_SH")"
+if grep -q 'if \[\[ "\$DRY_RUN" -eq 0 \]\]; then' <<<"$_cv_block" \
+  && grep -q '^    fail .*packages/laravel-capabilities-rust/Cargo.toml.*packages/laravel-capabilities-rust/Cargo.lock' <<<"$_cv_block" \
+  && grep -q '^  log "warning: ' <<<"$_cv_block"; then
+  pass "crate version mismatch fails a real release (naming both files) and only warns on --dry-run"
+else
+  fail_case "crate version mismatch fails a real release (naming both files) and only warns on --dry-run" "block: $(head -1 <<<"$_cv_block")"
+fi
+_ln_cv="$(grep -n -m1 '^CRATE_VERSION_PROBLEMS=' "$RELEASE_SH" | cut -d: -f1 || true)"
+_ln_cv_confirm="$(grep -n -m1 '^  read -r -p "Proceed with gates' "$RELEASE_SH" | cut -d: -f1 || true)"
+_ln_cv_squash="$(grep -n -m1 '^  SQUASH_BASE="\$(squash_base' "$RELEASE_SH" | cut -d: -f1 || true)"
+if [[ -n "$_ln_cv" && -n "$_ln_cv_confirm" && -n "$_ln_cv_squash" ]] \
+  && (( _ln_cv < _ln_cv_squash && _ln_cv < _ln_cv_confirm )); then
+  pass "crate version check runs before the confirm and the --squash push"
+else
+  fail_case "crate version check runs before the confirm and the --squash push" \
+    "lines: check=$_ln_cv confirm=$_ln_cv_confirm squash_base=$_ln_cv_squash"
+fi
+
+# release.sh itself, in a throwaway repo whose crate is still at 0.1.0 and whose
+# CHANGELOG is ready for v0.1.1: a real `patch` release refuses at the crate check
+# (were it to get past it, the Rust preflight or the confirm on empty stdin would stop
+# it with a different error), and --dry-run warns and carries on. Gates are skipped; nothing is tagged or pushed.
+_cv_e2e="$_tmp_cv/e2e"
+(
+  mkdir -p "$_cv_e2e" && cd "$_cv_e2e"
+  git init -q --bare origin.git
+  git init -q -b main work
+  cd work
+  git config user.email "test@example.com"
+  git config user.name "test-release"
+  git remote add origin ../origin.git
+  mkdir -p scripts packages/a packages/laravel-capabilities-rust
+  cp "$RELEASE_SH" scripts/release.sh
+  printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.1] - 2026-01-01\n\nNo changes.\n' > packages/a/CHANGELOG.md
+  printf '[package]\nname = "laravel-capabilities"\nversion = "0.1.0"\n' > packages/laravel-capabilities-rust/Cargo.toml
+  printf 'version = 4\n\n[[package]]\nname = "laravel-capabilities"\nversion = "0.1.0"\n' > packages/laravel-capabilities-rust/Cargo.lock
+  git add -A && git commit -q -m "base"
+  git tag v0.1.0
+  echo b > packages/a/note.txt && git add -A && git commit -q -m "merged PR"
+  git push -q origin main --tags
+) >/dev/null 2>&1
+set +e
+_cv_real_err="$(cd "$_cv_e2e/work" && bash scripts/release.sh patch </dev/null 2>&1 >/dev/null)"
+_cv_real_rc=$?
+_cv_dry_out="$(cd "$_cv_e2e/work" && bash scripts/release.sh --dry-run --skip-php --skip-cli --skip-rust patch </dev/null 2>&1)"
+_cv_dry_rc=$?
+set -e
+_cv_want_fail='error: Rust crate version not ready for v0.1.1 — set version = "0.1.1" in packages/laravel-capabilities-rust/Cargo.toml and the laravel-capabilities entry in packages/laravel-capabilities-rust/Cargo.lock to 0.1.1'
+if [[ "$_cv_real_rc" -ne 0 ]] \
+  && grep -qF '  packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.1.1)' <<<"$_cv_real_err" \
+  && grep -qF '  packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.1.1)' <<<"$_cv_real_err" \
+  && [[ "$(grep '^error: ' <<<"$_cv_real_err")" == "$_cv_want_fail"* ]]; then
+  pass "release.sh run: a real release with the crate at 0.1.0 refuses v0.1.1 at the crate check"
+else
+  fail_case "release.sh run: a real release with the crate at 0.1.0 refuses v0.1.1 at the crate check" \
+    "rc=$_cv_real_rc stderr: $(tr '\n' '|' <<<"$_cv_real_err")"
+fi
+if [[ "$_cv_dry_rc" -eq 0 ]] \
+  && grep -qF '==> warning: Rust crate version not ready for v0.1.1 (a real release would refuse)' <<<"$_cv_dry_out" \
+  && ! grep -q '^error: ' <<<"$_cv_dry_out"; then
+  pass "release.sh run: --dry-run with the crate at 0.1.0 only warns"
+else
+  fail_case "release.sh run: --dry-run with the crate at 0.1.0 only warns" \
+    "rc=$_cv_dry_rc out: $(tr '\n' '|' <<<"$_cv_dry_out" | tail -c 600)"
+fi
+
 printf '\n-- Rust gates match the CI Rust job (.github/workflows/tests.yml) --\n'
 WORKFLOW="$ROOT/.github/workflows/tests.yml"
 _ci_rust_job="$(awk '
@@ -535,7 +666,7 @@ eval "$_rel_rust_fn" 2>/dev/null || true
 eval "$(extract_fn rust_preflight)" 2>/dev/null || true
 _tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
 cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
-trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
+trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs' EXIT
 mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/root/.github/workflows" \
   "$_tmp_rs/nopin/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate" \
   "$_tmp_rs/norustc"
@@ -682,6 +813,50 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
   fi
 else
   fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() or rust_preflight() missing from release.sh"
+fi
+
+# 7. Every package the split mirrors ships a LICENSE and a SECURITY.md that names its
+#    own public repo, so each mirror is complete from its first push.
+printf '\n==> split packages ship LICENSE and SECURITY.md\n'
+_split_yml="$ROOT/.github/workflows/split-packages.yml"
+_split_pairs="$(awk '
+  /^[[:space:]]*- path:[[:space:]]/ { path = $3; next }
+  /^[[:space:]]*repo:[[:space:]]/ && path != "" { print path, $2; path = "" }
+' "$_split_yml")"
+if [[ "$(wc -l <<<"$_split_pairs")" -lt 5 ]]; then
+  fail_case "split matrix lists every package" "pairs='$_split_pairs'"
+fi
+while read -r _sp_path _sp_repo; do
+  [[ -n "$_sp_path" ]] || continue
+  _sp_name="$_sp_path ships LICENSE (MIT) and SECURITY.md naming $_sp_repo"
+  if [[ -f "$ROOT/$_sp_path/LICENSE" ]] && grep -q '^MIT License$' "$ROOT/$_sp_path/LICENSE" \
+    && [[ -f "$ROOT/$_sp_path/SECURITY.md" ]] \
+    && grep -qF "[$_sp_repo](https://github.com/$_sp_repo)" "$ROOT/$_sp_path/SECURITY.md"; then
+    pass "$_sp_name"
+  else
+    fail_case "$_sp_name" "missing LICENSE, its MIT line, SECURITY.md or its link to $_sp_repo"
+  fi
+done <<<"$_split_pairs"
+
+# 8. The split mirrors through scripts/mirror-package.sh, and CI's rust-mirror job builds
+#    the crate from that same script, so the build check sees the file set the split ships.
+printf '\n==> the split and the CI rust-mirror job share one mirror script\n'
+if grep -q '^ *bash scripts/mirror-package.sh "\$PACKAGE_PATH" "\$work"$' "$_split_yml" \
+  && ! grep -q 'rsync' "$_split_yml"; then
+  pass "split-packages.yml mirrors with scripts/mirror-package.sh and no rsync of its own"
+else
+  fail_case "split-packages.yml mirrors with scripts/mirror-package.sh and no rsync of its own" "no mirror-package.sh call, or an inline rsync, in $_split_yml"
+fi
+_ci_mirror_job="$(awk '
+  /^  rust-mirror:/ { in_job = 1; next }
+  in_job && /^  [A-Za-z0-9_-]+:/ { exit }
+  in_job { print }
+' "$ROOT/.github/workflows/tests.yml")"
+if grep -q '^ *run: bash scripts/check-rust-mirror.sh$' <<<"$_ci_mirror_job" \
+  && grep -q 'mirror-package.sh' "$ROOT/scripts/check-rust-mirror.sh"; then
+  pass "CI rust-mirror job builds the crate from scripts/mirror-package.sh's output"
+else
+  fail_case "CI rust-mirror job builds the crate from scripts/mirror-package.sh's output" "rust-mirror job or its mirror-package.sh call missing"
 fi
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"

@@ -65,7 +65,7 @@ Hard invariants shared across packages:
 
 #### 5. `laravel-capabilities` (Rust crate, `packages/laravel-capabilities-rust`)
 
-Not split to its own repo yet: Laravel for Rust apps install it from this monorepo with a Cargo git dependency ([crate README](packages/laravel-capabilities-rust/README.md)).
+Laravel for Rust apps install it with a Cargo git dependency on [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust), pinned to a release tag; it is not on crates.io ([crate README](packages/laravel-capabilities-rust/README.md)).
 
 | | |
 |---|---|
@@ -96,6 +96,7 @@ Development happens here. On every push to `main` (and every monorepo tag `v*`),
 | `packages/laravel-capabilities-messaging` | [rawphp/laravel-capabilities-messaging](https://github.com/rawphp/laravel-capabilities-messaging) | Composer `rawphp/laravel-capabilities-messaging` |
 | `packages/laravel-capabilities-ai` | [rawphp/laravel-capabilities-ai](https://github.com/rawphp/laravel-capabilities-ai) | Composer `rawphp/laravel-capabilities-ai` |
 | `packages/capabilities-cli` | [rawphp/capabilities-cli](https://github.com/rawphp/capabilities-cli) | Go module + binary `capabilities` |
+| `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | Cargo git dependency `laravel-capabilities` |
 
 **Docs split the same way:** monorepo-only design/install guides live under [`docs/`](docs/). Package-facing guides live under `packages/*/docs/` and ship with each split repo. Do not link package READMEs into monorepo-only paths with relative `../../docs/` URLs — those break after split.
 
@@ -118,7 +119,7 @@ Honest picture of what the monorepo has vs what a production consumer still lack
 | **First-capability tutorial** | done | [docs/tutorials/first-capability.md](docs/tutorials/first-capability.md) — path/VCS install, fluent define + attribute alternate, durable stores (`QueryTableGateway` / host `TableGateway` override), registry invoke, HTTP, D-020 helpers |
 | **D-020 helpers** (`assertSchemaSnapshot`, `assertParity`) | done | Full unit-path DX: durable input+output schema snapshots; multi-surface success/deny class parity via registry/adapters with mocks/fakes — **not** a live multi-surface HTTP/feature suite |
 | **Live peer CI** (`laravel/ai`, `laravel/mcp`) | residual | Default package CI is unit-only (matrix + contract fixtures). Live peer minors remain an optional **consumer-app** path (D-011) |
-| **Split remotes** | done (workflow) | Push to monorepo `main` / tags mirrors package trees; consumer-facing repos are the **four** package remotes above |
+| **Split remotes** | done (workflow) | Push to monorepo `main` / tags mirrors package trees; consumer-facing repos are the **five** package remotes above |
 
 ### Install today
 
