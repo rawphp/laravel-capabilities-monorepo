@@ -11,6 +11,8 @@
 #      run before the tag; rust_preflight + run_rust_gates against a fake cargo and
 #      rustc (order, stop on failure, refusals incl. a rustc other than the one CI
 #      pins, all before the confirm and the --squash push)
+#   6. CHANGELOG readiness and the Rust crate version (Cargo.toml [package] version and
+#      its Cargo.lock entry follow the tag; a real release refuses, a dry run warns)
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
