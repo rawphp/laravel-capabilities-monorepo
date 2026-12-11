@@ -11,6 +11,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-11
+
 ### Changed
 
 - Published to crates.io.
