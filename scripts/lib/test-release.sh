@@ -465,6 +465,76 @@ else
   fail_case "release.sh checks CHANGELOG readiness for the new tag" "changelog_problems not called on ROOT"
 fi
 
+printf '\n-- Rust crate version (Cargo.toml + Cargo.lock follow the tag) --\n'
+# shellcheck disable=SC1090
+eval "$(extract_fn crate_version_problems)" 2>/dev/null || true
+_tmp_cv="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crate-version.XXXXXX")"
+cleanup_tmp_cv() { rm -rf "$_tmp_cv"; }
+trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv' EXIT
+_cv_crate="$_tmp_cv/packages/laravel-capabilities-rust"
+mkdir -p "$_cv_crate"
+# $1 = [package] version, $2 = the crate's own Cargo.lock entry version. A dependency
+# table and other lock entries carry the tag version too, so only the right lines count.
+write_crate_fixture() {
+  printf '[package]\nname = "laravel-capabilities"\nversion = "%s"\nedition = "2024"\n\n[dependencies.serde]\nversion = "0.6.0"\n' \
+    "$1" > "$_cv_crate/Cargo.toml"
+  printf 'version = 4\n\n[[package]]\nname = "laravel-capabilities"\nversion = "%s"\ndependencies = [\n "serde",\n]\n\n[[package]]\nname = "laravel-capabilities-x"\nversion = "0.6.0"\n\n[[package]]\nname = "serde"\nversion = "0.6.0"\n' \
+    "$2" > "$_cv_crate/Cargo.lock"
+}
+if declare -F crate_version_problems >/dev/null; then
+  write_crate_fixture 0.6.0 0.6.0
+  assert_eq "crate version ready: Cargo.toml and Cargo.lock both say 0.6.0" "" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.1.0 0.6.0
+  assert_eq "crate version refuse: Cargo.toml [package] version differs from the tag" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.6.0 0.1.0
+  assert_eq "crate version refuse: Cargo.lock laravel-capabilities entry differs from the tag" \
+    "packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0)"
+  write_crate_fixture 0.1.0 0.1.0
+  assert_eq "crate version refuse: both files differ, one line each" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+  write_crate_fixture 0.6.0 0.6.0
+  assert_eq "crate version dots are literal" \
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.6.0 (expected 0x6x0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.6.0 (expected 0x6x0)" \
+    "$(crate_version_problems "$_tmp_cv" 0x6x0 | paste -sd'|' -)"
+  rm -f "$_cv_crate/Cargo.toml" "$_cv_crate/Cargo.lock"
+  assert_eq "crate version refuse: missing Cargo.toml and Cargo.lock" \
+    "packages/laravel-capabilities-rust/Cargo.toml: no [package] version (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: no laravel-capabilities entry (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+else
+  fail_case "crate_version_problems prints one line per Rust crate version mismatch" "crate_version_problems() missing from release.sh"
+fi
+
+if grep -q 'crate_version_problems "\$ROOT"' "$RELEASE_SH"; then
+  pass "release.sh checks the Rust crate version for the new tag"
+else
+  fail_case "release.sh checks the Rust crate version for the new tag" "crate_version_problems not called on ROOT"
+fi
+# A real release refuses (fail) and a dry run only warns, as for CHANGELOGs; the
+# check runs before the confirm prompt and the --squash reset/push.
+_cv_block="$(awk '/^CRATE_VERSION_PROBLEMS=/ { on = 1 } on { print } on && /^fi$/ { exit }' "$RELEASE_SH")"
+if grep -q 'if \[\[ "\$DRY_RUN" -eq 0 \]\]; then' <<<"$_cv_block" \
+  && grep -q '^    fail .*packages/laravel-capabilities-rust/Cargo.toml.*packages/laravel-capabilities-rust/Cargo.lock' <<<"$_cv_block" \
+  && grep -q '^  log "warning: ' <<<"$_cv_block"; then
+  pass "crate version mismatch fails a real release (naming both files) and only warns on --dry-run"
+else
+  fail_case "crate version mismatch fails a real release (naming both files) and only warns on --dry-run" "block: $(head -1 <<<"$_cv_block")"
+fi
+_ln_cv="$(grep -n -m1 '^CRATE_VERSION_PROBLEMS=' "$RELEASE_SH" | cut -d: -f1 || true)"
+_ln_cv_confirm="$(grep -n -m1 '^  read -r -p "Proceed with gates' "$RELEASE_SH" | cut -d: -f1 || true)"
+_ln_cv_squash="$(grep -n -m1 '^  SQUASH_BASE="\$(squash_base' "$RELEASE_SH" | cut -d: -f1 || true)"
+if [[ -n "$_ln_cv" && -n "$_ln_cv_confirm" && -n "$_ln_cv_squash" ]] \
+  && (( _ln_cv < _ln_cv_squash && _ln_cv < _ln_cv_confirm )); then
+  pass "crate version check runs before the confirm and the --squash push"
+else
+  fail_case "crate version check runs before the confirm and the --squash push" \
+    "lines: check=$_ln_cv confirm=$_ln_cv_confirm squash_base=$_ln_cv_squash"
+fi
+
 printf '\n-- Rust gates match the CI Rust job (.github/workflows/tests.yml) --\n'
 WORKFLOW="$ROOT/.github/workflows/tests.yml"
 _ci_rust_job="$(awk '
