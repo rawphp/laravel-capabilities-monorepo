@@ -5,6 +5,7 @@
 #   monorepo tag v*  →  .github/workflows/split-packages.yml
 #     → mirrors packages/* to public remotes (core, messaging, AI, CLI, Rust crate)
 #     → capabilities-cli package-owned GoReleaser builds GitHub Release binaries
+#   then this script publishes the Rust crate laravel-capabilities to crates.io
 #
 # This script never force-pushes. Real releases require HEAD == origin/$BRANCH
 # (unless --squash folds an unpushed stack and pushes it as a fast-forward). Tag
@@ -23,13 +24,22 @@
 #   version resolve → CHANGELOG readiness (every package has ## [X.Y.Z]) →
 #   Rust crate version (Cargo.toml + Cargo.lock say X.Y.Z) →
 #   plan (commits-since / empty-range refuse) →
+#   crates.io credential (real releases) →
 #   (confirm if interactive) → optional --squash (soft-reset + fast-forward push) →
-#   gates → porcelain re-check → tag → push tag (and branch if not already equal)
-# Dry-run stops after gates (no squash rewrite, no tag/push). Confirm is never
+#   gates → porcelain re-check → tag → push tag (and branch if not already equal) →
+#   cargo publish --locked (crates.io)
+# Dry-run stops after gates (no squash rewrite, no tag/push, no publish). Confirm is never
 # after gates. Real releases hard-fail if origin/$BRANCH is missing after fetch
 # (dry-run may warn). Empty range (prior tag + 0 commits since) hard-fails
 # unless --allow-empty-range. If tag push fails after create, the local tag is
 # deleted so re-run is clean.
+#
+# crates.io: a real release refuses before the confirm and the --squash push when
+# neither CARGO_REGISTRY_TOKEN is set nor ${CARGO_HOME:-$HOME/.cargo}/credentials.toml
+# exists (run cargo login). After the tag push it runs cargo publish --locked in
+# packages/laravel-capabilities-rust. A crates.io version can never be deleted, so a
+# failed publish exits non-zero with the tag left pushed and prints the command to
+# rerun; it never deletes or moves the tag.
 #
 # --squash: collapse the commits not yet on origin (origin/$BRANCH..HEAD, e.g.
 # the CHANGELOG promotion commit) into one clean commit (default message
@@ -54,7 +64,10 @@
 #   9. cargo llvm-cov --features mysql,postgres,sqlite
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
-#   Refused before the confirm, the --squash push and any gate unless rustc is
+#  10. cargo publish --dry-run --locked   (crates.io package check; --skip-rust skips it)
+#   After the tag push (real releases only): cargo publish --locked in
+#   packages/laravel-capabilities-rust (publishes laravel-capabilities to crates.io).
+#   Rust preflight: refused before the confirm, the --squash push and any gate unless rustc is
 #   the toolchain the CI Rust job pins
 #   (tests/ui/*.stderr records that compiler's exact diagnostics).
 #
@@ -83,11 +96,13 @@ commit and pushes the branch (fast-forward). Never force-pushes.
 
 Options:
   --dry-run            Run preflight + gates; print the tag that would be created
-                       (no squash rewrite, no tag, no push, no confirm prompt)
+                       (no squash rewrite, no tag, no push, no crates.io publish,
+                       no confirm prompt, no crates.io credential check)
   --yes                Skip the interactive confirmation prompt (agent / CI path)
   --skip-php           Skip PHP gates (Pint, PHPStan, Pest) — ONLY with --dry-run
   --skip-cli           Skip composer test:cli — ONLY with --dry-run
-  --skip-rust          Skip the Rust crate's cargo gates — ONLY with --dry-run
+  --skip-rust          Skip the Rust crate's cargo gates and the publish dry run —
+                       ONLY with --dry-run
   --allow-empty-range  Allow release when a prior tag exists and HEAD has zero
                        commits since that tag (default: hard refuse empty range)
   --squash             Fold origin/<branch>..HEAD (unpushed commits only) into
@@ -113,6 +128,14 @@ Quality gates (every real release; skip flags are dry-run only):
        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
      (needs the rustc the CI Rust job pins in .github/workflows/tests.yml,
       cargo-llvm-cov + the llvm-tools-preview rustup component)
+ 10. cargo publish --dry-run --locked   (crates.io package check)
+
+crates.io (real releases only):
+  Before the confirm: refuses unless CARGO_REGISTRY_TOKEN is set or
+  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml exists (run cargo login).
+  After the tag push: cargo publish --locked in packages/laravel-capabilities-rust.
+  A failed publish exits non-zero with the tag already pushed and prints the
+  command to rerun; the tag is never deleted or moved.
 
 Version argument:
   patch (default)  v0.1.0 → v0.1.1  (first release: v0.1.0)
@@ -492,7 +515,10 @@ if [[ "$SKIP_RUST" -eq 0 ]]; then
 else
   printf '    - rust: SKIPPED (--skip-rust, dry-run only)\n'
 fi
+printf '    - crates.io: %s\n' "$([[ "$SKIP_RUST" -eq 0 ]] && echo 'cargo publish --dry-run --locked' || echo 'SKIPPED (--skip-rust, dry-run only)')"
 printf '  after tag: split-packages.yml → package remotes + CLI GitHub Release\n'
+printf '  after tag push: cargo publish --locked → crates.io laravel-capabilities %s%s\n' "${NEW_TAG#v}" \
+  "$([[ "$DRY_RUN" -eq 1 ]] && echo ' (not on --dry-run)' || true)"
 
 commit_count=0
 RANGE_BASE="${RANGE_TAG:-}"
@@ -559,6 +585,18 @@ rust_preflight() {
 
 if [[ "$SKIP_RUST" -eq 0 ]]; then
   rust_preflight
+fi
+
+# --- crates.io credential (real releases; before the confirm and the --squash push) ---
+
+# The publish after the tag push needs a credential. Without one the tag would be
+# pushed and the crate left unpublished, so a real release refuses here instead.
+crates_io_credential_present() {
+  [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]] || [[ -f "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ]]
+}
+
+if [[ "$DRY_RUN" -eq 0 ]] && ! crates_io_credential_present; then
+  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is not set and ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does not exist — run cargo login (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
 fi
 
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------
@@ -680,6 +718,15 @@ run_rust_gates() {
   )
 }
 
+# Not part of run_rust_gates: that function is the CI Rust job's commands, one for one.
+run_crate_publish_dry_run() {
+  log "crates.io: cargo publish --dry-run --locked (packages and verifies the crate; uploads nothing)"
+  (
+    cd "$ROOT/packages/laravel-capabilities-rust"
+    cargo publish --dry-run --locked
+  )
+}
+
 if [[ "$SKIP_PHP" -eq 0 ]]; then
   run_php_gates
 else
@@ -694,8 +741,9 @@ fi
 
 if [[ "$SKIP_RUST" -eq 0 ]]; then
   run_rust_gates
+  run_crate_publish_dry_run
 else
-  log "Skipping Rust gates (--skip-rust, dry-run only)"
+  log "Skipping Rust gates and the crates.io publish dry run (--skip-rust, dry-run only)"
 fi
 
 log "All quality gates passed"
@@ -710,6 +758,7 @@ Dry run complete. Would create and push:
   commit: $HEAD_SHA ($HEAD_SHORT)
   branch: $BRANCH
   remote: origin (tag → split-packages + CLI GitHub Release)
+  crates.io: would cargo publish --locked laravel-capabilities ${NEW_TAG#v} after the tag push
 EOF
   if [[ "$SQUASH" -eq 1 ]]; then
     cat <<EOF
@@ -748,10 +797,12 @@ Quality gates:
   - php: composer format:test + analyse + test (Pint, PHPStan, Pest core + messaging + AI)
   - cli: gofmt -l + composer test:cli (go test ./...)
   - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95
+  - crates.io: cargo publish --dry-run --locked
 Commit: $HEAD_SHA
 
 Triggers: monorepo tag v* → split-packages.yml → package remotes
-  + capabilities-cli GoReleaser GitHub Release (when mirrored)."
+  + capabilities-cli GoReleaser GitHub Release (when mirrored).
+Then: cargo publish --locked → crates.io laravel-capabilities ${NEW_TAG#v}."
 
 log "Creating annotated tag $NEW_TAG"
 git tag -a "$NEW_TAG" -m "$MESSAGE"
@@ -767,11 +818,25 @@ if [[ "$push_rc" -ne 0 ]]; then
   fail "git push origin refs/tags/$NEW_TAG failed (exit $push_rc) — local tag removed"
 fi
 
+# --- crates.io publish (after the tag push; never deletes or moves the tag) ---
+
+CRATE_DIR="$ROOT/packages/laravel-capabilities-rust"
+CRATE_PUBLISH_CMD="cd $CRATE_DIR && cargo publish --locked"
+log "Publishing laravel-capabilities ${NEW_TAG#v} to crates.io"
+set +e
+(cd "$CRATE_DIR" && cargo publish --locked)
+publish_rc=$?
+set -e
+if [[ "$publish_rc" -ne 0 ]]; then
+  fail "cargo publish --locked failed (exit $publish_rc). Tag $NEW_TAG is already pushed to origin; do not delete, move or re-create it. Fix the cause, then rerun the publish with: $CRATE_PUBLISH_CMD"
+fi
+
 cat <<EOF
 
 Released $NEW_TAG → origin
   commit: $HEAD_SHORT
   push:   tag $([[ "$SQUASH" -eq 1 ]] && echo "+ branch (squashed unpushed stack, fast-forward)" || echo "only")
+  crates.io: laravel-capabilities ${NEW_TAG#v}
 
 Next:
   - GitHub Actions: Tests (via split) → Split packages
