@@ -873,10 +873,14 @@ _tmp_cr="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crates.XXXXXX")"
 cleanup_tmp_cr() { rm -rf "$_tmp_cr"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs; cleanup_tmp_cr' EXIT
 mkdir -p "$_tmp_cr/bin" "$_tmp_cr/cargo-home-empty" "$_tmp_cr/cargo-home-login" \
-  "$_tmp_cr/cargo-home-other" "$_tmp_cr/cargo-home-legacy" "$_tmp_cr/home/.cargo"
+  "$_tmp_cr/cargo-home-other" "$_tmp_cr/cargo-home-legacy" "$_tmp_cr/home/.cargo" \
+  "$_tmp_cr/cargo-home-emptytok" "$_tmp_cr/cargo-home-squote"
 printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-login/credentials.toml"
 # A token for another registry only, and an empty [registry] table: no crates.io token.
 printf '[registry]\n\n[registries.internal]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-other/credentials.toml"
+# An empty crates.io token, and a single-quoted one.
+printf '[registry]\ntoken = ""\n' >"$_tmp_cr/cargo-home-emptytok/credentials.toml"
+printf "[registry]\ntoken = 'not-a-real-token'\n" >"$_tmp_cr/cargo-home-squote/credentials.toml"
 # The legacy file name cargo still reads.
 printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-legacy/credentials"
 # The default $HOME/.cargo, used when CARGO_HOME is unset.
@@ -964,7 +968,8 @@ run_publish_release() {
 # Origin's v0.1.1 tag object, or "none".
 origin_tag() { git -C "$1/work" ls-remote --tags origin refs/tags/v0.1.1 | awk '{ print $1 }' | grep . || echo none; }
 
-# (a) No credential: a real release refuses before the confirm and the --squash push.
+# (a) No credential (CARGO_REGISTRY_TOKEN unset and no credentials.toml): a real release
+# refuses before the confirm and the --squash push.
 make_publish_fixture "$_tmp_cr/nocred"
 run_publish_release "$_tmp_cr/nocred" "$_tmp_cr/nocred.log" "$_tmp_cr/cargo-home-empty" "-" "" patch
 if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
@@ -997,39 +1002,49 @@ else
     "lines: credential=$_ln_cred confirm=$_ln_confirm squash=$_ln_squash"
 fi
 
-# The check wants a crates.io token, not just a file: a credentials.toml holding only
-# another registry's token, or an empty CARGO_REGISTRY_TOKEN, is refused. Each refusal
-# case has its own fixture, so one that wrongly releases cannot break the next.
-make_publish_fixture "$_tmp_cr/cred-other"
-run_publish_release "$_tmp_cr/cred-other" "$_tmp_cr/cred-other.log" "$_tmp_cr/cargo-home-other" "-" "" --yes patch
+# Only the legacy $CARGO_HOME/credentials file (no credentials.toml) is no credential
+# by the rule: refused. Its own fixture, so a wrong release cannot break the next case.
+make_publish_fixture "$_tmp_cr/cred-legacy"
+run_publish_release "$_tmp_cr/cred-legacy" "$_tmp_cr/cred-legacy.log" "$_tmp_cr/cargo-home-legacy" "-" "" --yes patch
 if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
-  && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-other.log"; then
-  pass "release.sh run: a credentials.toml with no [registry] token is refused like a missing credential"
+  && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-legacy.log"; then
+  pass "release.sh run: only a legacy credentials file (no credentials.toml) is refused like a missing credential"
 else
-  fail_case "release.sh run: a credentials.toml with no [registry] token is refused like a missing credential" \
+  fail_case "release.sh run: only a legacy credentials file (no credentials.toml) is refused like a missing credential" \
     "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
 fi
-make_publish_fixture "$_tmp_cr/cred-empty"
-run_publish_release "$_tmp_cr/cred-empty" "$_tmp_cr/cred-empty.log" "$_tmp_cr/cargo-home-empty" "" "" --yes patch
-if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
-  && ! grep -qE '^(fmt|publish)' "$_tmp_cr/cred-empty.log"; then
-  pass "release.sh run: an empty CARGO_REGISTRY_TOKEN is refused like a missing credential"
-else
-  fail_case "release.sh run: an empty CARGO_REGISTRY_TOKEN is refused like a missing credential" \
-    "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
-fi
-# The legacy $CARGO_HOME/credentials file and the default $HOME/.cargo pass the check:
-# each run gets as far as the publish dry run, failed here to stop before the tag.
+
+# A configured credential passes the check, and each run gets as far as the publish dry
+# run, failed here to stop before the tag. One that looks unusable warns without
+# refusing: CARGO_REGISTRY_TOKEN set but empty, or a credentials.toml with no
+# [registry] token (only another registry's, or token = ""). A single-quoted token, and
+# a [registry] token in the default $HOME/.cargo/credentials.toml (CARGO_HOME unset),
+# pass with no warning.
+# Cases: name:CARGO_HOME:CARGO_REGISTRY_TOKEN ("-" = unset):expected warning ("" = none).
 make_publish_fixture "$_tmp_cr/cred"
-for _cr_case in "legacy:$_tmp_cr/cargo-home-legacy" "default-home:-"; do
-  run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-${_cr_case%%:*}.log" "${_cr_case#*:}" "-" \
+for _cr_case in \
+  "empty-token:$_tmp_cr/cargo-home-empty::CARGO_REGISTRY_TOKEN is set but empty" \
+  "other-registry:$_tmp_cr/cargo-home-other:-:credentials.toml has no [registry] token" \
+  "empty-registry-token:$_tmp_cr/cargo-home-emptytok:-:credentials.toml has no [registry] token" \
+  "single-quoted-token:$_tmp_cr/cargo-home-squote:-:" \
+  "default-home:-:-:"; do
+  IFS=: read -r _cr_name _cr_home _cr_token _cr_warn <<<"$_cr_case"
+  _cr_title="release.sh run: credential case $_cr_name passes the check with $([[ -n "$_cr_warn" ]] && echo "the warning '$_cr_warn'" || echo "no warning")"
+  run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-$_cr_name.log" "$_cr_home" "$_cr_token" \
     "publish --dry-run --locked" --yes patch
-  if [[ "$_cr_rc" -ne 0 ]] && ! grep -q 'cargo login' <<<"$_cr_err" \
-    && grep -q '^publish --dry-run --locked|' "$_tmp_cr/cred-${_cr_case%%:*}.log"; then
-    pass "release.sh run: a [registry] token in the ${_cr_case%%:*} credentials file passes the check"
+  if [[ -n "$_cr_warn" ]]; then
+    _cr_warned="$(grep -F "==> warning: " <<<"$_cr_out" | grep -cF "$_cr_warn" || true)"
   else
-    fail_case "release.sh run: a [registry] token in the ${_cr_case%%:*} credentials file passes the check" \
-      "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
+    _cr_warned="$(grep -cF '==> warning: ' <<<"$_cr_out" || true)"
+    _cr_warned=$(( _cr_warned == 0 ? 1 : 0 ))
+  fi
+  if [[ "$_cr_rc" -ne 0 ]] && ! grep -q 'cargo login' <<<"$_cr_err" \
+    && [[ "$_cr_warned" -eq 1 ]] \
+    && grep -q '^publish --dry-run --locked|' "$_tmp_cr/cred-$_cr_name.log"; then
+    pass "$_cr_title"
+  else
+    fail_case "$_cr_title" \
+      "rc=$_cr_rc warned=$_cr_warned stdout: $(tr '\n' '|' <<<"$_cr_out" | tail -c 400) stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 400)"
   fi
 done
 
@@ -1090,7 +1105,9 @@ if [[ "$_cr_rc" -eq 0 ]] \
   && [[ "$_cr_publishes" == $'publish --dry-run --locked|local=none|origin=0|dir=laravel-capabilities-rust\npublish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust' ]] \
   && [[ "$(tail -1 "$_tmp_cr/real.log")" == "publish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust" ]] \
   && grep -qF 'crates.io: laravel-capabilities 0.1.1' <<<"$_cr_out" \
-  && grep -qF "rerun with: git -C $_tmp_cr/real/work checkout --detach v0.1.1 && cd $_tmp_cr/real/work/packages/laravel-capabilities-rust && cargo publish --locked" <<<"$_cr_out"; then
+  && ! grep -qF '==> warning: ' <<<"$_cr_out" \
+  && grep -qxF "    git -C $_tmp_cr/real/work checkout --detach v0.1.1 && (cd $_tmp_cr/real/work/packages/laravel-capabilities-rust && cargo publish --locked)" <<<"$_cr_out" \
+  && grep -qxF "    git -C $_tmp_cr/real/work checkout main" <<<"$_cr_out"; then
   pass "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked in the crate dir after the tag push, printing the rerun command first"
 else
   fail_case "release.sh run: a real release runs the publish dry run before the tag and cargo publish --locked in the crate dir after the tag push, printing the rerun command first" \
@@ -1106,12 +1123,35 @@ _cr_tag_origin="$(origin_tag "$_tmp_cr/pubfail")"
 if [[ "$_cr_rc" -ne 0 ]] && [[ "$_cr_tag_local" != "none" && "$_cr_tag_local" == "$_cr_tag_origin" ]] \
   && grep -q 'already pushed' <<<"$_cr_err" \
   && [[ "$(tail -1 "$_tmp_cr/pubfail.log")" == "publish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust" ]] \
-  && grep -qF "git -C $_tmp_cr/pubfail/work checkout --detach v0.1.1 && cd $_tmp_cr/pubfail/work/packages/laravel-capabilities-rust && cargo publish --locked" <<<"$_cr_err" \
-  && grep -qF 'next patch release' <<<"$_cr_err" && grep -qF 'already on crates.io' <<<"$_cr_err"; then
-  pass "release.sh run: a failing cargo publish --locked exits non-zero, prints the rerun command and leaves the pushed tag"
+  && [[ "$(tail -2 <<<"$_cr_err")" == "    git -C $_tmp_cr/pubfail/work checkout --detach v0.1.1 && (cd $_tmp_cr/pubfail/work/packages/laravel-capabilities-rust && cargo publish --locked)"$'\n'"    git -C $_tmp_cr/pubfail/work checkout main" ]] \
+  && grep -qF 'next patch release' <<<"$_cr_err" && grep -qF 'already on crates.io' <<<"$_cr_err" \
+  && grep -qF 'https://crates.io/crates/laravel-capabilities/0.1.1' <<<"$_cr_err" \
+  && grep -qF '(cd / && cargo info laravel-capabilities@0.1.1)' <<<"$_cr_err" \
+  && grep -qxF "    git -C $_tmp_cr/pubfail/work checkout --detach v0.1.1 && (cd $_tmp_cr/pubfail/work/packages/laravel-capabilities-rust && cargo publish --locked)" <<<"$_cr_out"; then
+  pass "release.sh run: a failing cargo publish --locked exits non-zero, printed the rerun command before publishing, says how to check crates.io, ends with the rerun and return commands and leaves the pushed tag"
 else
-  fail_case "release.sh run: a failing cargo publish --locked exits non-zero, prints the rerun command and leaves the pushed tag" \
+  fail_case "release.sh run: a failing cargo publish --locked exits non-zero, printed the rerun command before publishing, says how to check crates.io, ends with the rerun and return commands and leaves the pushed tag" \
     "rc=$_cr_rc local=$_cr_tag_local origin=$_cr_tag_origin stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
+fi
+
+# The printed commands work as printed: the rerun publishes from the tag in the crate
+# dir (run from elsewhere, the caller's directory is unchanged), and the return command
+# puts the checkout back on its branch.
+_cr_rerun="$(tail -2 <<<"$_cr_err" | head -1 | sed 's/^    //')"
+_cr_return="$(tail -1 <<<"$_cr_err" | sed 's/^    //')"
+: >"$_tmp_cr/pubfail-rerun.log"
+_cr_rerun_pwd="$(cd "$_tmp_cr" && PATH="$_tmp_cr/bin:$PATH" FAKE_CARGO_LOG="$_tmp_cr/pubfail-rerun.log" FAKE_CARGO_FAIL="" \
+  bash -c "$_cr_rerun >/dev/null 2>&1 && pwd" || true)"
+_cr_rerun_head="$(git -C "$_tmp_cr/pubfail/work" rev-parse HEAD)"
+bash -c "$_cr_return" >/dev/null 2>&1 || true
+if [[ "$(cat "$_tmp_cr/pubfail-rerun.log")" == "publish --locked|local=v0.1.1|origin=1|dir=laravel-capabilities-rust" ]] \
+  && [[ "$_cr_rerun_pwd" == "$_tmp_cr" ]] \
+  && [[ "$_cr_rerun_head" == "$(git -C "$_tmp_cr/pubfail/work" rev-parse 'v0.1.1^{commit}')" ]] \
+  && [[ "$(git -C "$_tmp_cr/pubfail/work" symbolic-ref -q --short HEAD)" == "main" ]]; then
+  pass "release.sh run: the printed rerun command publishes the tagged tree and the return command restores the branch"
+else
+  fail_case "release.sh run: the printed rerun command publishes the tagged tree and the return command restores the branch" \
+    "rerun=$_cr_rerun pwd=$_cr_rerun_pwd log: $(cat "$_tmp_cr/pubfail-rerun.log") head=$_cr_rerun_head"
 fi
 
 # A rejected tag push never reaches cargo publish --locked: no crates.io version without

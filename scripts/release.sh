@@ -34,14 +34,15 @@
 # unless --allow-empty-range. If tag push fails after create, the local tag is
 # deleted so re-run is clean.
 #
-# crates.io: a real release refuses before the confirm and the --squash push unless
-# CARGO_REGISTRY_TOKEN is non-empty or ${CARGO_HOME:-$HOME/.cargo}/credentials.toml (or
-# the legacy credentials file) has a [registry] token (run cargo login; with a credential
-# provider such as a keychain, export CARGO_REGISTRY_TOKEN). The check proves a token is
-# present, not that it is valid. After the tag push it runs cargo publish --locked in
-# packages/laravel-capabilities-rust. A crates.io version can never be deleted, so the
-# script prints the rerun command (pinned to the tag) before publishing, and a failed
-# publish exits non-zero with the tag left pushed; it never deletes or moves the tag.
+# crates.io: a real release refuses before the confirm and the --squash push when
+# CARGO_REGISTRY_TOKEN is not set and ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does
+# not exist (run cargo login). It warns, without refusing, when CARGO_REGISTRY_TOKEN is
+# set but empty, or when it is unset and credentials.toml has no [registry] token. The
+# check proves a credential is configured, not that it is valid. After the tag push it
+# runs cargo publish --locked in packages/laravel-capabilities-rust. A crates.io version
+# can never be deleted, so the script prints the rerun command (pinned to the tag) before
+# publishing, and a failed publish exits non-zero with the tag left pushed; it never
+# deletes or moves the tag.
 #
 # --squash: collapse the commits not yet on origin (origin/$BRANCH..HEAD, e.g.
 # the CHANGELOG promotion commit) into one clean commit (default message
@@ -138,11 +139,11 @@ Quality gates (every real release; skip flags are dry-run only):
      (publishes laravel-capabilities X.Y.Z to crates.io; cannot be deleted)
 
 crates.io (real releases only):
-  Before the confirm: refuses unless CARGO_REGISTRY_TOKEN is non-empty or
-  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml (or the legacy credentials file)
-  has a [registry] token (run cargo login; with a credential provider such as a
-  keychain, export CARGO_REGISTRY_TOKEN). This proves a token is present, not that
-  it is valid or owns the crate.
+  Before the confirm: refuses when CARGO_REGISTRY_TOKEN is not set and
+  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does not exist (run cargo login).
+  Warns, without refusing, when CARGO_REGISTRY_TOKEN is set but empty, or when it
+  is unset and credentials.toml has no [registry] token. This proves a credential
+  is configured, not that it is valid or owns the crate.
   Before publishing it prints the rerun command, pinned to the tag. A failed publish
   exits non-zero with the tag already pushed; the tag is never deleted or moved.
 
@@ -600,9 +601,14 @@ fi
 # --- crates.io credential (real releases; before the confirm and the --squash push) ---
 
 # The publish after the tag push needs a credential. Without one the tag would be
-# pushed and the crate left unpublished, so a real release refuses here instead.
-# It proves a token is present, not that it is valid or owns the crate.
-CARGO_CREDENTIALS="${CARGO_HOME:-$HOME/.cargo}/credentials.toml"
+# pushed and the crate left unpublished, so a real release refuses when neither
+# CARGO_REGISTRY_TOKEN is set nor the credentials file exists. That proves a
+# credential is configured, not that it is valid or owns the crate.
+CARGO_CREDENTIALS="${CARGO_HOME:-${HOME:-}/.cargo}/credentials.toml"
+
+crates_io_credential_present() {
+  [[ -n "${CARGO_REGISTRY_TOKEN+set}" ]] || [[ -e "$CARGO_CREDENTIALS" ]]
+}
 
 # Exit 0 when file $1 has a non-empty token in its [registry] table (crates.io).
 crates_io_token_in() {
@@ -613,14 +619,18 @@ crates_io_token_in() {
   ' "$1"
 }
 
-crates_io_credential_present() {
-  [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]] \
-    || crates_io_token_in "$CARGO_CREDENTIALS" \
-    || crates_io_token_in "${CARGO_CREDENTIALS%.toml}"
-}
-
 if [[ "$DRY_RUN" -eq 0 ]] && ! crates_io_credential_present; then
-  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is empty and $CARGO_CREDENTIALS (or ${CARGO_CREDENTIALS%.toml}) has no [registry] token — run cargo login, or export CARGO_REGISTRY_TOKEN when cargo keeps the token in a credential provider (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
+  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is not set and $CARGO_CREDENTIALS does not exist — run cargo login (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
+fi
+
+# A credential that is configured but looks unusable is a warning, not a refusal:
+# cargo may still get a token from a credential provider such as a keychain.
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  if [[ -n "${CARGO_REGISTRY_TOKEN+set}" && -z "$CARGO_REGISTRY_TOKEN" ]]; then
+    log "warning: CARGO_REGISTRY_TOKEN is set but empty — cargo publish after the tag push will fail unless cargo finds a crates.io token elsewhere"
+  elif [[ -z "${CARGO_REGISTRY_TOKEN+set}" ]] && ! crates_io_token_in "$CARGO_CREDENTIALS"; then
+    log "warning: $CARGO_CREDENTIALS has no [registry] token — cargo publish after the tag push will fail unless cargo gets a crates.io token from a credential provider (run cargo login)"
+  fi
 fi
 
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------
@@ -846,17 +856,28 @@ fi
 # --- crates.io publish (after the tag push; never deletes or moves the tag) ---
 
 # The rerun command checks out the tag first, so a retry uploads the tagged tree and
-# not whatever the checkout holds by then. It is printed before the publish starts, so
-# a release killed mid-publish still says what is owed.
-printf -v CRATE_PUBLISH_CMD 'git -C %q checkout --detach %q && cd %q && cargo publish --locked' \
+# not whatever the checkout holds by then; the cd runs in a subshell, so the caller's
+# shell stays where it was. It is printed before the publish starts, so a release
+# killed mid-publish still says what is owed, and how to return to the branch after.
+printf -v CRATE_PUBLISH_CMD 'git -C %q checkout --detach %q && (cd %q && cargo publish --locked)' \
   "$ROOT" "$NEW_TAG" "$CRATE_DIR"
-log "Publishing laravel-capabilities ${NEW_TAG#v} to crates.io. Tag $NEW_TAG is pushed; if this publish does not finish, rerun with: $CRATE_PUBLISH_CMD"
+printf -v CRATE_RETURN_CMD 'git -C %q checkout %q' "$ROOT" "$BRANCH"
+# crates.io answers for the version only outside the crate: run inside it, cargo info
+# reads the local package and prints "(from ./)".
+printf -v CRATE_INFO_CMD '(cd / && cargo info laravel-capabilities@%s)' "${NEW_TAG#v}"
+log "Publishing laravel-capabilities ${NEW_TAG#v} to crates.io. Tag $NEW_TAG is pushed; if this publish does not finish, rerun it from the tag, then return to $BRANCH, with:"
+printf '    %s\n    %s\n' "$CRATE_PUBLISH_CMD" "$CRATE_RETURN_CMD"
 set +e
 (cd "$CRATE_DIR" && cargo publish --locked)
 publish_rc=$?
 set -e
 if [[ "$publish_rc" -ne 0 ]]; then
-  fail "cargo publish --locked failed (exit $publish_rc). Tag $NEW_TAG is already pushed to origin; do not delete, move or re-create it. First check whether laravel-capabilities ${NEW_TAG#v} is already on crates.io (cargo info laravel-capabilities@${NEW_TAG#v}); if it is, the release is complete. Otherwise fix the cause outside the tagged tree (token, network, crates.io) and rerun the publish with: $CRATE_PUBLISH_CMD. If the fix needs a change to the tagged tree, do not publish ${NEW_TAG#v}: make the next patch release instead."
+  fail "cargo publish --locked failed (exit $publish_rc). Tag $NEW_TAG is already pushed to origin; do not delete, move or re-create it.
+First check whether laravel-capabilities ${NEW_TAG#v} is already on crates.io: open https://crates.io/crates/laravel-capabilities/${NEW_TAG#v} or run $CRATE_INFO_CMD (run inside the crate, cargo info prints the local package, marked (from ./), and proves nothing). If it is there, the release is complete.
+If the fix needs a change to the tagged tree, do not publish ${NEW_TAG#v}: make the next patch release instead.
+Otherwise fix the cause outside the tagged tree (token, network, crates.io), then rerun the publish from the tag and return to $BRANCH with:
+    $CRATE_PUBLISH_CMD
+    $CRATE_RETURN_CMD"
 fi
 
 cat <<EOF
