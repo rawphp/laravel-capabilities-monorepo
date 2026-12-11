@@ -499,10 +499,10 @@ if declare -F crate_version_problems >/dev/null; then
   assert_eq "crate version refuse: both files differ, one line each" \
     "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.6.0)" \
     "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
-  write_crate_fixture 0.6.0 0.6.0
+  write_crate_fixture 0x6x0 0x6x0
   assert_eq "crate version dots are literal" \
-    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.6.0 (expected 0x6x0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.6.0 (expected 0x6x0)" \
-    "$(crate_version_problems "$_tmp_cv" 0x6x0 | paste -sd'|' -)"
+    "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0x6x0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0x6x0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
   rm -f "$_cv_crate/Cargo.toml" "$_cv_crate/Cargo.lock"
   assert_eq "crate version refuse: missing Cargo.toml and Cargo.lock" \
     "packages/laravel-capabilities-rust/Cargo.toml: no [package] version (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: no laravel-capabilities entry (expected 0.6.0)" \
@@ -535,6 +535,54 @@ if [[ -n "$_ln_cv" && -n "$_ln_cv_confirm" && -n "$_ln_cv_squash" ]] \
 else
   fail_case "crate version check runs before the confirm and the --squash push" \
     "lines: check=$_ln_cv confirm=$_ln_cv_confirm squash_base=$_ln_cv_squash"
+fi
+
+# release.sh itself, in a throwaway repo whose crate is still at 0.1.0 and whose
+# CHANGELOG is ready for v0.1.1: a real `patch` release refuses at the crate check
+# (stdin is empty, so reaching the confirm would abort with a different error), and
+# --dry-run warns and carries on. Gates are skipped; nothing is tagged or pushed.
+_cv_e2e="$_tmp_cv/e2e"
+(
+  mkdir -p "$_cv_e2e" && cd "$_cv_e2e"
+  git init -q --bare origin.git
+  git init -q -b main work
+  cd work
+  git config user.email "test@example.com"
+  git config user.name "test-release"
+  git remote add origin ../origin.git
+  mkdir -p scripts packages/a packages/laravel-capabilities-rust
+  cp "$RELEASE_SH" scripts/release.sh
+  printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.1] - 2026-01-01\n\nNo changes.\n' > packages/a/CHANGELOG.md
+  printf '[package]\nname = "laravel-capabilities"\nversion = "0.1.0"\n' > packages/laravel-capabilities-rust/Cargo.toml
+  printf 'version = 4\n\n[[package]]\nname = "laravel-capabilities"\nversion = "0.1.0"\n' > packages/laravel-capabilities-rust/Cargo.lock
+  git add -A && git commit -q -m "base"
+  git tag v0.1.0
+  echo b > packages/a/note.txt && git add -A && git commit -q -m "merged PR"
+  git push -q origin main --tags
+) >/dev/null 2>&1
+set +e
+_cv_real_err="$(cd "$_cv_e2e/work" && bash scripts/release.sh patch </dev/null 2>&1 >/dev/null)"
+_cv_real_rc=$?
+_cv_dry_out="$(cd "$_cv_e2e/work" && bash scripts/release.sh --dry-run --skip-php --skip-cli --skip-rust patch </dev/null 2>&1)"
+_cv_dry_rc=$?
+set -e
+_cv_want_fail='error: Rust crate version not ready for v0.1.1 — set version = "0.1.1" in packages/laravel-capabilities-rust/Cargo.toml and the laravel-capabilities entry in packages/laravel-capabilities-rust/Cargo.lock to 0.1.1'
+if [[ "$_cv_real_rc" -ne 0 ]] \
+  && grep -qF '  packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0.1.0 (expected 0.1.1)' <<<"$_cv_real_err" \
+  && grep -qF '  packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0.1.0 (expected 0.1.1)' <<<"$_cv_real_err" \
+  && [[ "$(grep '^error: ' <<<"$_cv_real_err")" == "$_cv_want_fail"* ]]; then
+  pass "release.sh run: a real release with the crate at 0.1.0 refuses v0.1.1 at the crate check"
+else
+  fail_case "release.sh run: a real release with the crate at 0.1.0 refuses v0.1.1 at the crate check" \
+    "rc=$_cv_real_rc stderr: $(tr '\n' '|' <<<"$_cv_real_err")"
+fi
+if [[ "$_cv_dry_rc" -eq 0 ]] \
+  && grep -qF '==> warning: Rust crate version not ready for v0.1.1 (a real release would refuse)' <<<"$_cv_dry_out" \
+  && ! grep -q '^error: ' <<<"$_cv_dry_out"; then
+  pass "release.sh run: --dry-run with the crate at 0.1.0 only warns"
+else
+  fail_case "release.sh run: --dry-run with the crate at 0.1.0 only warns" \
+    "rc=$_cv_dry_rc out: $(tr '\n' '|' <<<"$_cv_dry_out" | tail -c 600)"
 fi
 
 printf '\n-- Rust gates match the CI Rust job (.github/workflows/tests.yml) --\n'
