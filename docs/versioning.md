@@ -178,7 +178,7 @@ Install from module path / built binary — not Composer. See the CLI package RE
 cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
 ```
 
-A Cargo git dependency on the package remote, pinned to a monorepo release tag. The crate is not published to crates.io. See the crate README.
+A Cargo git dependency on the package remote, pinned to a monorepo release tag. Tags on the package remote start with the release after v0.13.0; v0.13.0 itself is tagged only on the monorepo (`--git https://github.com/rawphp/laravel-capabilities-monorepo --tag v0.13.0`). The crate is not published to crates.io. See the crate README.
 
 ## Composer version field and branch-alias
 

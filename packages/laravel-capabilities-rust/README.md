@@ -34,7 +34,7 @@ The idempotency identity (actor type, actor id, capability and key) compares byt
 cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
 ```
 
-Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Replace `vX.Y.Z` with a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages. `--rev` pins a single commit instead.
+Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Replace `vX.Y.Z` with a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages. `--rev` pins a single commit instead. Tags on this repo start with the release after v0.13.0. v0.13.0 itself is tagged only on the monorepo: `cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --tag v0.13.0 --features mysql`.
 
 ### 2. Register the provider
 

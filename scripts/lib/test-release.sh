@@ -607,7 +607,7 @@ eval "$_rel_rust_fn" 2>/dev/null || true
 eval "$(extract_fn rust_preflight)" 2>/dev/null || true
 _tmp_rs="$(mktemp -d "${TMPDIR:-/tmp}/test-release-rust.XXXXXX")"
 cleanup_tmp_rs() { rm -rf "$_tmp_rs"; }
-trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_rs' EXIT
+trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs' EXIT
 mkdir -p "$_tmp_rs/root/packages/laravel-capabilities-rust" "$_tmp_rs/root/.github/workflows" \
   "$_tmp_rs/nopin/packages/laravel-capabilities-rust" "$_tmp_rs/bin" "$_tmp_rs/nocargo" "$_tmp_rs/nocrate" \
   "$_tmp_rs/norustc"

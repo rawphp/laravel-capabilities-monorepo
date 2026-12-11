@@ -775,7 +775,7 @@ Released $NEW_TAG → origin
 
 Next:
   - GitHub Actions: Tests (via split) → Split packages
-  - Package remotes: rawphp/laravel-capabilities, -messaging, -ai, capabilities-cli
+  - Package remotes: rawphp/laravel-capabilities, -messaging, -ai, capabilities-cli, laravel-capabilities-rust
   - CLI binaries: rawphp/capabilities-cli Releases (GoReleaser after tag mirror)
   - Packagist: still human checklist (docs/versioning.md) — not automated here
 EOF

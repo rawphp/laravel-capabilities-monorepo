@@ -41,7 +41,7 @@ Related: [Concepts](concepts.md) · [versioning.md](versioning.md) · [First cap
 composer update rawphp/laravel-capabilities
 ```
 
-Those package remotes are updated when the monorepo is pushed (see [versioning.md](versioning.md#monorepo--four-package-remotes-on-push)).
+Those package remotes are updated when the monorepo is pushed (see [versioning.md](versioning.md#monorepo--five-package-remotes-on-push)).
 
 ### Option B — monorepo path (contributors)
 

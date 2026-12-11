@@ -13,6 +13,10 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [0.13.0] - 2026-12-11
 
+Tagged on the monorepo only, where the crate's `Cargo.toml` still read `0.1.0`. Install it with
+`--git https://github.com/rawphp/laravel-capabilities-monorepo --tag v0.13.0`. Tags on
+`rawphp/laravel-capabilities-rust` start with the release after it.
+
 ### Added
 
 - **Registry and `CapabilityBus`.** Capabilities are defined once with typed input and output,
