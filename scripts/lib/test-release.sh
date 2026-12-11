@@ -475,13 +475,18 @@ cleanup_tmp_cv() { rm -rf "$_tmp_cv"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv' EXIT
 _cv_crate="$_tmp_cv/packages/laravel-capabilities-rust"
 mkdir -p "$_cv_crate"
-# $1 = [package] version, $2 = the crate's own Cargo.lock entry version. A dependency
-# table and other lock entries carry the tag version too, so only the right lines count.
+# $1 = [package] version, $2 = the crate's own Cargo.lock entry version; "-" leaves that
+# line (or lock entry) out. A table above [package] and lock entries above the crate's
+# own carry the tag version too, and the parsers stop at their first hit, so only the
+# right lines count.
 write_crate_fixture() {
-  printf '[package]\nname = "laravel-capabilities"\nversion = "%s"\nedition = "2024"\n\n[dependencies.serde]\nversion = "0.6.0"\n' \
-    "$1" > "$_cv_crate/Cargo.toml"
-  printf 'version = 4\n\n[[package]]\nname = "laravel-capabilities"\nversion = "%s"\ndependencies = [\n "serde",\n]\n\n[[package]]\nname = "laravel-capabilities-x"\nversion = "0.6.0"\n\n[[package]]\nname = "serde"\nversion = "0.6.0"\n' \
-    "$2" > "$_cv_crate/Cargo.lock"
+  local toml_ver="" lock_entry=""
+  [[ "$1" == "-" ]] || toml_ver="$(printf 'version = "%s"\n' "$1")"
+  [[ "$2" == "-" ]] || lock_entry="$(printf '[[package]]\nname = "laravel-capabilities"\nversion = "%s"\ndependencies = [\n "serde",\n]\n' "$2")"
+  printf '[workspace.package]\nversion = "0.6.0"\n\n[package]\nname = "laravel-capabilities"\n%s\nedition = "2024"\n\n[dependencies.serde]\nversion = "0.6.0"\n' \
+    "$toml_ver" > "$_cv_crate/Cargo.toml"
+  printf 'version = 4\n\n[[package]]\nname = "laravel"\nversion = "0.6.0"\n\n[[package]]\nname = "laravel-capabilities-x"\nversion = "0.6.0"\n\n%s\n\n[[package]]\nname = "serde"\nversion = "0.6.0"\n' \
+    "$lock_entry" > "$_cv_crate/Cargo.lock"
 }
 if declare -F crate_version_problems >/dev/null; then
   write_crate_fixture 0.6.0 0.6.0
@@ -502,6 +507,10 @@ if declare -F crate_version_problems >/dev/null; then
   write_crate_fixture 0x6x0 0x6x0
   assert_eq "crate version dots are literal" \
     "packages/laravel-capabilities-rust/Cargo.toml: [package] version is 0x6x0 (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: laravel-capabilities version is 0x6x0 (expected 0.6.0)" \
+    "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
+  write_crate_fixture - -
+  assert_eq "crate version refuse: no [package] version and no laravel-capabilities lock entry, decoys at the tag version" \
+    "packages/laravel-capabilities-rust/Cargo.toml: no [package] version (expected 0.6.0)|packages/laravel-capabilities-rust/Cargo.lock: no laravel-capabilities entry (expected 0.6.0)" \
     "$(crate_version_problems "$_tmp_cv" 0.6.0 | paste -sd'|' -)"
   rm -f "$_cv_crate/Cargo.toml" "$_cv_crate/Cargo.lock"
   assert_eq "crate version refuse: missing Cargo.toml and Cargo.lock" \
