@@ -36,9 +36,9 @@
 #
 # crates.io: a real release refuses before the confirm and the --squash push when
 # CARGO_REGISTRY_TOKEN is not set and ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does
-# not exist (run cargo login). It warns, without refusing, when CARGO_REGISTRY_TOKEN is
-# set but empty, or when it is unset and credentials.toml has no [registry] token. The
-# check proves a credential is configured, not that it is valid. After the tag push it
+# not exist (run cargo login, or export CARGO_REGISTRY_TOKEN when cargo keeps the token in
+# a credential provider). The check proves only that one is present: an empty or invalid
+# token passes it and fails the publish after the tag push. After the tag push it
 # runs cargo publish --locked in packages/laravel-capabilities-rust. A crates.io version
 # can never be deleted, so the script prints the rerun command (pinned to the tag) before
 # publishing, and a failed publish exits non-zero with the tag left pushed; it never
@@ -140,10 +140,10 @@ Quality gates (every real release; skip flags are dry-run only):
 
 crates.io (real releases only):
   Before the confirm: refuses when CARGO_REGISTRY_TOKEN is not set and
-  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does not exist (run cargo login).
-  Warns, without refusing, when CARGO_REGISTRY_TOKEN is set but empty, or when it
-  is unset and credentials.toml has no [registry] token. This proves a credential
-  is configured, not that it is valid or owns the crate.
+  ${CARGO_HOME:-$HOME/.cargo}/credentials.toml does not exist (run cargo login, or
+  export CARGO_REGISTRY_TOKEN when cargo keeps the token in a credential provider).
+  This proves only that a credential is present: an empty or invalid token, or one
+  that does not own the crate, passes it and fails the publish after the tag push.
   Before publishing it prints the rerun command, pinned to the tag. A failed publish
   exits non-zero with the tag already pushed; the tag is never deleted or moved.
 
@@ -602,35 +602,16 @@ fi
 
 # The publish after the tag push needs a credential. Without one the tag would be
 # pushed and the crate left unpublished, so a real release refuses when neither
-# CARGO_REGISTRY_TOKEN is set nor the credentials file exists. That proves a
-# credential is configured, not that it is valid or owns the crate.
+# CARGO_REGISTRY_TOKEN is set nor the credentials file exists. That proves only that
+# a credential is present, not that it is valid or owns the crate.
 CARGO_CREDENTIALS="${CARGO_HOME:-${HOME:-}/.cargo}/credentials.toml"
 
 crates_io_credential_present() {
   [[ -n "${CARGO_REGISTRY_TOKEN+set}" ]] || [[ -e "$CARGO_CREDENTIALS" ]]
 }
 
-# Exit 0 when file $1 has a non-empty token in its [registry] table (crates.io).
-crates_io_token_in() {
-  [[ -f "$1" ]] && awk '
-    /^[[:space:]]*\[/ { in_registry = ($0 ~ /^[[:space:]]*\[registry\][[:space:]]*(#.*)?$/); next }
-    in_registry && /^[[:space:]]*token[[:space:]]*=[[:space:]]*("[^"]+"|'"'"'[^'"'"']+'"'"')/ { found = 1 }
-    END { exit !found }
-  ' "$1"
-}
-
 if [[ "$DRY_RUN" -eq 0 ]] && ! crates_io_credential_present; then
-  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is not set and $CARGO_CREDENTIALS does not exist — run cargo login (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
-fi
-
-# A credential that is configured but looks unusable is a warning, not a refusal:
-# cargo may still get a token from a credential provider such as a keychain.
-if [[ "$DRY_RUN" -eq 0 ]]; then
-  if [[ -n "${CARGO_REGISTRY_TOKEN+set}" && -z "$CARGO_REGISTRY_TOKEN" ]]; then
-    log "warning: CARGO_REGISTRY_TOKEN is set but empty — cargo publish after the tag push will fail unless cargo finds a crates.io token elsewhere"
-  elif [[ -z "${CARGO_REGISTRY_TOKEN+set}" ]] && ! crates_io_token_in "$CARGO_CREDENTIALS"; then
-    log "warning: $CARGO_CREDENTIALS has no [registry] token — cargo publish after the tag push will fail unless cargo gets a crates.io token from a credential provider (run cargo login)"
-  fi
+  fail "no crates.io credential: CARGO_REGISTRY_TOKEN is not set and $CARGO_CREDENTIALS does not exist — run cargo login, or export CARGO_REGISTRY_TOKEN when cargo keeps the token in a credential provider (a real release publishes laravel-capabilities ${NEW_TAG#v} to crates.io after the tag push)"
 fi
 
 # --- confirm (interactive, before gates; never for dry-run / --yes) -----------

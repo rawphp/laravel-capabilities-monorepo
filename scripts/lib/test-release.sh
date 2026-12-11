@@ -873,14 +873,11 @@ _tmp_cr="$(mktemp -d "${TMPDIR:-/tmp}/test-release-crates.XXXXXX")"
 cleanup_tmp_cr() { rm -rf "$_tmp_cr"; }
 trap 'cleanup_tmp; cleanup_tmp_rt; cleanup_tmp_sb; cleanup_tmp_cl; cleanup_tmp_cv; cleanup_tmp_rs; cleanup_tmp_cr' EXIT
 mkdir -p "$_tmp_cr/bin" "$_tmp_cr/cargo-home-empty" "$_tmp_cr/cargo-home-login" \
-  "$_tmp_cr/cargo-home-other" "$_tmp_cr/cargo-home-legacy" "$_tmp_cr/home/.cargo" \
-  "$_tmp_cr/cargo-home-emptytok" "$_tmp_cr/cargo-home-squote"
+  "$_tmp_cr/cargo-home-other" "$_tmp_cr/cargo-home-legacy" "$_tmp_cr/home/.cargo"
 printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-login/credentials.toml"
-# A token for another registry only, and an empty [registry] table: no crates.io token.
+# A credentials.toml with no crates.io token (only another registry's): it exists, which
+# is all the check asks.
 printf '[registry]\n\n[registries.internal]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-other/credentials.toml"
-# An empty crates.io token, and a single-quoted one.
-printf '[registry]\ntoken = ""\n' >"$_tmp_cr/cargo-home-emptytok/credentials.toml"
-printf "[registry]\ntoken = 'not-a-real-token'\n" >"$_tmp_cr/cargo-home-squote/credentials.toml"
 # The legacy file name cargo still reads.
 printf '[registry]\ntoken = "not-a-real-token"\n' >"$_tmp_cr/cargo-home-legacy/credentials"
 # The default $HOME/.cargo, used when CARGO_HOME is unset.
@@ -1014,37 +1011,27 @@ else
     "rc=$_cr_rc stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 600)"
 fi
 
-# A configured credential passes the check, and each run gets as far as the publish dry
-# run, failed here to stop before the tag. One that looks unusable warns without
-# refusing: CARGO_REGISTRY_TOKEN set but empty, or a credentials.toml with no
-# [registry] token (only another registry's, or token = ""). A single-quoted token, and
-# a [registry] token in the default $HOME/.cargo/credentials.toml (CARGO_HOME unset),
-# pass with no warning.
-# Cases: name:CARGO_HOME:CARGO_REGISTRY_TOKEN ("-" = unset):expected warning ("" = none).
+# The check is presence only (criterion (a)): CARGO_REGISTRY_TOKEN set, even to "", or a
+# credentials.toml that exists, whatever it holds, passes, and so does the default
+# $HOME/.cargo/credentials.toml when CARGO_HOME is unset. Each run gets as far as the
+# publish dry run, failed here to stop before the tag.
+# Cases: name:CARGO_HOME ("-" = unset):CARGO_REGISTRY_TOKEN ("-" = unset).
 make_publish_fixture "$_tmp_cr/cred"
 for _cr_case in \
-  "empty-token:$_tmp_cr/cargo-home-empty::CARGO_REGISTRY_TOKEN is set but empty" \
-  "other-registry:$_tmp_cr/cargo-home-other:-:credentials.toml has no [registry] token" \
-  "empty-registry-token:$_tmp_cr/cargo-home-emptytok:-:credentials.toml has no [registry] token" \
-  "single-quoted-token:$_tmp_cr/cargo-home-squote:-:" \
-  "default-home:-:-:"; do
-  IFS=: read -r _cr_name _cr_home _cr_token _cr_warn <<<"$_cr_case"
-  _cr_title="release.sh run: credential case $_cr_name passes the check with $([[ -n "$_cr_warn" ]] && echo "the warning '$_cr_warn'" || echo "no warning")"
+  "token-set-empty:$_tmp_cr/cargo-home-empty:" \
+  "token-set:$_tmp_cr/cargo-home-empty:not-a-real-token" \
+  "credentials-file-exists:$_tmp_cr/cargo-home-other:-" \
+  "default-home:-:-"; do
+  IFS=: read -r _cr_name _cr_home _cr_token <<<"$_cr_case"
+  _cr_title="release.sh run: credential case $_cr_name passes the check"
   run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-$_cr_name.log" "$_cr_home" "$_cr_token" \
     "publish --dry-run --locked" --yes patch
-  if [[ -n "$_cr_warn" ]]; then
-    _cr_warned="$(grep -F "==> warning: " <<<"$_cr_out" | grep -cF "$_cr_warn" || true)"
-  else
-    _cr_warned="$(grep -cF '==> warning: ' <<<"$_cr_out" || true)"
-    _cr_warned=$(( _cr_warned == 0 ? 1 : 0 ))
-  fi
   if [[ "$_cr_rc" -ne 0 ]] && ! grep -q 'cargo login' <<<"$_cr_err" \
-    && [[ "$_cr_warned" -eq 1 ]] \
     && grep -q '^publish --dry-run --locked|' "$_tmp_cr/cred-$_cr_name.log"; then
     pass "$_cr_title"
   else
     fail_case "$_cr_title" \
-      "rc=$_cr_rc warned=$_cr_warned stdout: $(tr '\n' '|' <<<"$_cr_out" | tail -c 400) stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 400)"
+      "rc=$_cr_rc stdout: $(tr '\n' '|' <<<"$_cr_out" | tail -c 400) stderr: $(tr '\n' '|' <<<"$_cr_err" | tail -c 400)"
   fi
 done
 
