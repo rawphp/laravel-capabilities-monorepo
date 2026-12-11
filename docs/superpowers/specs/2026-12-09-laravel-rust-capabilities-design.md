@@ -402,10 +402,56 @@ AGENTS.md changes: add the fifth package to the table and layout, add the Rust c
 |---|---|---|
 | 1 | `contract/wire/v1` with cases, error codes, schema vectors and `schemas/php.json`; sync tool; PHP replay test; Go decode and schema-vector test. The PHP authorize-before-claim fix is filed separately as #171. No Rust | nothing |
 | 2 | Rust crate v1 as above in the monorepo, CI job, skill, install guide | phase 1 |
+| 3 | Surfaces `web`, `mcp`, `job`, `agent` (section below), one issue and one minor release each | phase 2 |
 
-Not planned, listed for shape only: approvals with accept/reject, `X-Capabilities-Caller` downgrade, rate limits, scope and tenants, job surface, MCP via `rmcp`, device-code login, a split repo and crates.io release. Each needs a Rust app that asks for it and its own spec.
+Not planned, listed for shape only: approvals with accept/reject, `X-Capabilities-Caller` downgrade, rate limits, scope and tenants, device-code login. Each needs a Rust app that asks for it and its own spec. The split repo and crates.io release shipped in v0.13.1. The `web`, `mcp`, `job` and `agent` surfaces are phase 3 (next section).
 
 Each phase is a separate factory issue. Phase 1 is useful on its own, because it pins the PHP contract and the Go CLI against a file.
+
+## Phase 3: surfaces `web`, `mcp`, `job` and `agent` (2026-12-11)
+
+MyPick (`original-solutions/mypick`, its spec section 19) is the Rust app that asks. It routes every user action through `CapabilityBus` and never narrows `surfaces()`, so each surface added here reaches every MyPick capability after a version bump. Each surface is one factory issue and one minor release.
+
+### Shared rules
+
+- `Surfaces` and `Caller` gain one variant per surface. `Surfaces::all()` includes every surface the crate was built with. `CAPABILITIES_SURFACES` keeps its meaning (it can only narrow), and its default becomes every compiled surface.
+- `mcp` and `agent` sit behind Cargo features of the same name. `web` and `job` need no new dependency and are always compiled.
+- The audit line keeps its fields; `caller` takes the new values. It never contains input.
+- A surface that arrives through a bearer token resolves the user with the existing token store. The transport sets the caller, never the token row or a header.
+- PHP has `mcp`, `job` and `agent` with the same names. `web` is Rust-only: PHP web code calls capabilities in process as `http`. The wire contract (`contract/wire/v1`) does not change; the new surfaces add no HTTP API cases.
+
+### `web`
+
+- `Caller::Web`, surface `web`. Only server code passes it: an app's session-authenticated web handler. No token row can say `web`, and `capabilities:token --caller=web` is refused.
+- Its purpose is to let `authorize` tell a signed-in browser from a token holder (for example, only a browser may create a token).
+
+### `mcp`
+
+- An MCP server over streamable HTTP at `POST {prefix}/mcp` inside the `api` group, so `mcp` joins the reserved names. Stateless: every request carries `Authorization: Bearer <token>`, resolved by the token store. A missing or unknown token gets HTTP 401 before any JSON-RPC handling.
+- Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. `tools/list` returns every capability whose effective surfaces include `mcp`, with its name, description and input JSON Schema. `tools/call` invokes the bus with `Caller::Mcp`. Its result is the output data as JSON text content plus `structuredContent`; a `Failure` is a tool result with `isError: true` and the error code and message, so the model can read it.
+- A mutating tool's input schema gains an optional string `idempotency_key`, which the bus already reads from the input. A client that retries sends the same key; the crate never derives a key from the input, because two identical sends on purpose are legitimate.
+- `rmcp` if its server mounts in the Laravel for Rust router without a second listener; otherwise a hand-written JSON-RPC handler for the five methods. The issue records which.
+
+### `job`
+
+- `CapabilityJob { capability, user_id, input, idempotency_key }`, a queued job in the app's default queue, dispatched with `CapabilityBus::dispatch(..)`. When it runs it loads the user with the provider's user loader and invokes the bus with `Caller::Job`, so `authorize` runs again at execution time.
+- `dispatch` generates an idempotency key when the caller gives none, and the job keeps that key across retries, so a retried job never runs `run` twice. A user who no longer exists fails the job with no retry.
+
+### `agent`
+
+- `CapabilityBus::tools(user)` returns the tool definitions (name, description, input JSON Schema) of every capability whose effective surfaces include `agent`. Listing does not run `authorize`; a call does. `CapabilityBus::call_tool(user, name, arguments)` invokes with `Caller::Agent`.
+- The crate stays free of LLM clients. An app's assistant (or a test) feeds `tools` to its model and passes tool calls back to `call_tool`.
+
+### Requirements
+
+| ID | Requirement |
+|---|---|
+| RS-016 | `Caller::Web` exists, only server code can pass it, a token row cannot name it, and `capabilities:token --caller=web` is refused |
+| RS-017 | `Surfaces::all()` and the `CAPABILITIES_SURFACES` default include every compiled surface; config can still only narrow |
+| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; no token is 401 |
+| RS-019 | An MCP `tools/call` with the same `idempotency_key` twice replays the first outcome and runs `run` once |
+| RS-020 | `CapabilityBus::dispatch` queues a `CapabilityJob` that re-authorizes as `Caller::Job` when it runs and keeps its idempotency key across retries |
+| RS-021 | With feature `agent`, `tools` lists only capabilities on the `agent` surface and `call_tool` runs the pipeline as `Caller::Agent` |
 
 ## Risks
 
