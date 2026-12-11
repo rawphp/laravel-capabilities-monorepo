@@ -13,6 +13,7 @@
 #      pins, all before the confirm and the --squash push)
 #   6. CHANGELOG readiness and the Rust crate version (Cargo.toml [package] version and
 #      its Cargo.lock entry follow the tag; a real release refuses, a dry run warns)
+#   7. Every package in the split matrix ships LICENSE and a SECURITY.md naming its repo
 #
 # Usage:
 #   bash scripts/lib/test-release.sh
@@ -548,8 +549,8 @@ fi
 
 # release.sh itself, in a throwaway repo whose crate is still at 0.1.0 and whose
 # CHANGELOG is ready for v0.1.1: a real `patch` release refuses at the crate check
-# (stdin is empty, so reaching the confirm would abort with a different error), and
-# --dry-run warns and carries on. Gates are skipped; nothing is tagged or pushed.
+# (were it to get past it, the Rust preflight or the confirm on empty stdin would stop
+# it with a different error), and --dry-run warns and carries on. Gates are skipped; nothing is tagged or pushed.
 _cv_e2e="$_tmp_cv/e2e"
 (
   mkdir -p "$_cv_e2e" && cd "$_cv_e2e"
@@ -812,6 +813,29 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
 else
   fail_case "run_rust_gates runs every cargo gate in the crate, in CI order" "run_rust_gates() or rust_preflight() missing from release.sh"
 fi
+
+# 7. Every package the split mirrors ships a LICENSE and a SECURITY.md that names its
+#    own public repo, so each mirror is complete from its first push.
+printf '\n==> split packages ship LICENSE and SECURITY.md\n'
+_split_yml="$ROOT/.github/workflows/split-packages.yml"
+_split_pairs="$(awk '
+  /^[[:space:]]*- path:[[:space:]]/ { path = $3; next }
+  /^[[:space:]]*repo:[[:space:]]/ && path != "" { print path, $2; path = "" }
+' "$_split_yml")"
+if [[ "$(wc -l <<<"$_split_pairs")" -lt 5 ]]; then
+  fail_case "split matrix lists every package" "pairs='$_split_pairs'"
+fi
+while read -r _sp_path _sp_repo; do
+  [[ -n "$_sp_path" ]] || continue
+  _sp_name="$_sp_path ships LICENSE (MIT) and SECURITY.md naming $_sp_repo"
+  if [[ -f "$ROOT/$_sp_path/LICENSE" ]] && grep -q '^MIT License$' "$ROOT/$_sp_path/LICENSE" \
+    && [[ -f "$ROOT/$_sp_path/SECURITY.md" ]] \
+    && grep -qF "[$_sp_repo](https://github.com/$_sp_repo)" "$ROOT/$_sp_path/SECURITY.md"; then
+    pass "$_sp_name"
+  else
+    fail_case "$_sp_name" "missing LICENSE, its MIT line, SECURITY.md or its link to $_sp_repo"
+  fi
+done <<<"$_split_pairs"
 
 printf '\n==> summary: %s passed, %s failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
