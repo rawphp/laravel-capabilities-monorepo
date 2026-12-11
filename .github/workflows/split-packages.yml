@@ -13,9 +13,10 @@
 # Setup (one-time, monorepo repo settings):
 #   1. Create a fine-grained PAT (or classic) with Contents: Read and write
 #      on rawphp/laravel-capabilities, rawphp/laravel-capabilities-messaging,
-#      rawphp/laravel-capabilities-ai, and rawphp/capabilities-cli.
+#      rawphp/laravel-capabilities-ai, rawphp/capabilities-cli, and
+#      rawphp/laravel-capabilities-rust.
 #   2. Add it as repo secret: SPLIT_GITHUB_TOKEN
-#   3. Ensure the four package repos exist (empty is fine) and default branch is main.
+#   3. Ensure the five package repos exist (empty is fine) and default branch is main.
 #
 # Packagist: submit each *package* repo URL (not this monorepo). Tags drive versions.
 
@@ -61,6 +62,8 @@ jobs:
             repo: rawphp/laravel-capabilities-ai
           - path: packages/capabilities-cli
             repo: rawphp/capabilities-cli
+          - path: packages/laravel-capabilities-rust
+            repo: rawphp/laravel-capabilities-rust
 
     steps:
       - name: Checkout monorepo

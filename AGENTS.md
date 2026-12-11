@@ -29,7 +29,7 @@ One sentence: *Define what the product can do once; let every agent-era channel 
 - `@packages/capabilities-cli/` — Go product CLI (HTTP client only; D-016)  
   **Read when:** CLI auth/catalog/run (HTTP). Product MCP is server-side (`laravel/mcp` via core auto-register) — not the CLI.
 - `@packages/laravel-capabilities-rust/` — Rust crate `laravel-capabilities` for Laravel for Rust apps: registry, bus, in-memory and SQL (`Db`) token and idempotency stores, migrations, `capabilities:*` commands and the daily prune, framework-free v1 `Api::handle`; replays `contract/wire/v1`  
-  **Read when:** Rust server work. Not split or published yet (`publish = false`).
+  **Read when:** Rust server work. Split to `rawphp/laravel-capabilities-rust` (Cargo git dependency); not on crates.io (`publish = false`).
 
 ## Monorepo packages
 
@@ -39,7 +39,7 @@ One sentence: *Define what the product can do once; let every agent-era channel 
 | `packages/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | `rawphp/laravel-capabilities-messaging` | Telegram first: webhooks, identity, threads, chat approval notifier |
 | `packages/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | `rawphp/laravel-capabilities-ai` | Turn / proposal runtime, pluggable `LlmClient`, progress store; tools only via `CapabilityBus::invoke` |
 | `packages/capabilities-cli` | `rawphp/capabilities-cli` | `rawphp/capabilities-cli` | Downloadable Go HTTP client: auth + catalog + run only (no MCP stdio) |
-| `packages/laravel-capabilities-rust` | `laravel-capabilities` (crate, `publish = false`) | none yet (not in the split matrix) | Rust registry, bus pipeline, idempotency + token stores (in-memory and SQL via `Db`), migrations, `capabilities:*` commands, daily prune, v1 API handler held to `contract/wire/v1` |
+| `packages/laravel-capabilities-rust` | `laravel-capabilities` (crate, `publish = false`) | `rawphp/laravel-capabilities-rust` | Rust registry, bus pipeline, idempotency + token stores (in-memory and SQL via `Db`), migrations, `capabilities:*` commands, daily prune, v1 API handler held to `contract/wire/v1` |
 
 Namespaces: `Rawphp\Capabilities\` (core), `Rawphp\CapabilitiesMessaging\` (messaging), `Rawphp\CapabilitiesAi\` (AI).
 
@@ -62,7 +62,7 @@ Root `composer.json` path-requires the PHP packages for local work. CLI is Go (`
 - Do **not** invent a third capability discovery path beyond class `#[Capability]` + fluent `Capability::define` (D-017).
 - Do **not** commit secrets except `.env.example`; do not use `git commit --no-verify`.
 - Do **not** delete or clobber `docs/spec.md` when scaffolding or refactoring.
-- Do **not** add relative links from `packages/*/README.md` or `packages/*/docs/*` into monorepo-only paths (`../../docs/…`, monorepo root README) — those break after the four-package split. Use in-package paths or absolute monorepo GitHub URLs.
+- Do **not** add relative links from `packages/*/README.md` or `packages/*/docs/*` into monorepo-only paths (`../../docs/…`, monorepo root README) — those break after the package split. Use in-package paths or absolute monorepo GitHub URLs.
 - Do **not** add feature tests, HTTP/browser tests, database-backed tests, or any suite that requires a real DB, Redis, queue worker, or full Laravel app boot for assertions. **Unit tests only** (see Testing). The one exception is the Rust crate's `tests/app.rs` (see **Zero feature tests** under Testing).
 
 ## Testing (IMPORTANT — non-negotiable)
