@@ -10,7 +10,7 @@ How Laravel Capabilities packages are versioned and how consumers install them *
 | Messaging | `packages/laravel-capabilities-messaging` | [rawphp/laravel-capabilities-messaging](https://github.com/rawphp/laravel-capabilities-messaging) | Composer `rawphp/laravel-capabilities-messaging` | [CHANGELOG](../packages/laravel-capabilities-messaging/CHANGELOG.md) |
 | AI turns | `packages/laravel-capabilities-ai` | [rawphp/laravel-capabilities-ai](https://github.com/rawphp/laravel-capabilities-ai) | Composer `rawphp/laravel-capabilities-ai` | [CHANGELOG](../packages/laravel-capabilities-ai/CHANGELOG.md) |
 | Product CLI | `packages/capabilities-cli` | [rawphp/capabilities-cli](https://github.com/rawphp/capabilities-cli) | Go module + binary `capabilities` | [CHANGELOG](../packages/capabilities-cli/CHANGELOG.md) |
-| Rust crate | `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | Cargo git dependency `laravel-capabilities` | [CHANGELOG](../packages/laravel-capabilities-rust/CHANGELOG.md) |
+| Rust crate | `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | crates.io crate `laravel-capabilities` | [CHANGELOG](../packages/laravel-capabilities-rust/CHANGELOG.md) |
 
 Release notes live **per package**, Keep a Changelog style, with an `[Unreleased]` section and a pre-stable `0.x` note until `1.0.0`.
 
@@ -60,20 +60,22 @@ Setup (repo secrets / empty package remotes) is documented in the workflow file 
 
 ## Local release command (maintainer)
 
-**Sole gate + tag + push path:** [`scripts/release.sh`](../scripts/release.sh) (agent UX: `.claude/commands/release.md` / `/release`).
+**Sole gate + tag + push + crates.io publish path:** [`scripts/release.sh`](../scripts/release.sh) (agent UX: `.claude/commands/release.md` / `/release`).
 
 | Step | What it does |
 |---|---|
 | Preflight | `main`/`master` only, clean tree, fetch tags, `HEAD` vs `origin` rules |
 | Version | `patch` / `minor` / `major` / explicit `vX.Y.Z` (first release: patch/minor → `v0.1.0`) |
 | Release notes + crate version | Every `packages/*/CHANGELOG.md` has exactly one `## [Unreleased]` and a `## [X.Y.Z]` section for the tag; `packages/laravel-capabilities-rust/Cargo.toml` `[package]` version and its `Cargo.lock` `laravel-capabilities` entry both read `X.Y.Z`. A real release refuses before the confirm and the `--squash` push; `--dry-run` only warns |
+| crates.io credential | A real release refuses before the confirm and the `--squash` push unless `CARGO_REGISTRY_TOKEN` is set or `${CARGO_HOME:-~/.cargo}/credentials.toml` exists (run `cargo login`). `--dry-run` skips the check |
 | Rust preflight | Unless `--skip-rust` (dry-run only): `cargo` and `cargo llvm-cov` on `PATH`, and `rustc` in `packages/laravel-capabilities-rust` is exactly the toolchain the CI Rust job pins. Runs before the confirm and the `--squash` push |
 | Optional `--squash` | Fold the commits not yet on origin (`origin/<branch>..HEAD`, e.g. the CHANGELOG promotion) into one clean commit (`-m` message) and push the branch as a fast-forward. Refuses when nothing is unpushed; history already on origin is never rewritten, and the script never force-pushes |
-| Gates | `composer format:test` (Pint) + `composer analyse` (PHPStan) + `composer test` (core + messaging + AI Pest) + `gofmt -l` + `composer test:cli` (`go test ./...`), with no PHP or Go coverage floor (CI enforced those on the PR). Then the CI Rust job's commands in `packages/laravel-capabilities-rust`: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test` (each plain and with `--features mysql,postgres,sqlite`), and `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95` |
+| Gates | `composer format:test` (Pint) + `composer analyse` (PHPStan) + `composer test` (core + messaging + AI Pest) + `gofmt -l` + `composer test:cli` (`go test ./...`), with no PHP or Go coverage floor (CI enforced those on the PR). Then the CI Rust job's commands in `packages/laravel-capabilities-rust`: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test` (each plain and with `--features mysql,postgres,sqlite`), and `cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95`. Last, `cargo publish --dry-run --locked` packages and verifies the crate without uploading it; a failure stops before the tag. `--skip-rust` skips it with the Rust gates |
 | Tag + push | Annotated monorepo `v*` tag → `git push origin refs/tags/…` → split workflow + CLI GoReleaser |
+| crates.io publish | After the tag push, `cargo publish --locked` in `packages/laravel-capabilities-rust` publishes `laravel-capabilities` X.Y.Z. A crates.io version can never be deleted, so a failed publish exits non-zero with the tag left pushed and prints the command to rerun (`cd …/packages/laravel-capabilities-rust && cargo publish --locked`). Rerun that command; never delete, move or re-create the tag |
 
 ```bash
-# Dry-run (gates only; no tag/push):
+# Dry-run (gates only; no tag/push, no crates.io publish):
 ./scripts/release.sh --dry-run
 
 # Release (CHANGELOG promotion already pushed):
@@ -86,7 +88,7 @@ Setup (repo secrets / empty package remotes) is documented in the workflow file 
 bash scripts/lib/test-release.sh
 ```
 
-Do **not** hand-roll a parallel tag path. Packagist submit remains the human checklist below; the script does not publish to Packagist.
+Do **not** hand-roll a parallel tag path. Packagist submit remains the human checklist below; the script does not publish to Packagist. It does publish the Rust crate to crates.io.
 
 ## 0.x pre-stable expectations
 
@@ -175,10 +177,10 @@ Install from module path / built binary — not Composer. See the CLI package RE
 ### Rust crate
 
 ```bash
-cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
+cargo add laravel-capabilities --features mysql
 ```
 
-A Cargo git dependency on the package remote, pinned to a monorepo release tag. Tags on the package remote start with the release after v0.13.0; v0.13.0 itself is tagged only on the monorepo (`--git https://github.com/rawphp/laravel-capabilities-monorepo --tag v0.13.0`). The crate is not published to crates.io. See the crate README.
+Published on crates.io as `laravel-capabilities`: `scripts/release.sh` runs `cargo publish --locked` after each tag push, so every crates.io version matches a monorepo release tag. To pin a commit that is not released yet, use a Cargo git dependency on the package remote (`cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --rev <commit> --features mysql`). Tags on the package remote start with the release after v0.13.0; v0.13.0 itself is tagged only on the monorepo (`--git https://github.com/rawphp/laravel-capabilities-monorepo --tag v0.13.0`) and is not on crates.io. See the crate README.
 
 ## Composer version field and branch-alias
 

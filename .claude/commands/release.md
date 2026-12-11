@@ -19,10 +19,10 @@ Parse `$ARGUMENTS` (may be empty). Tokens map to `scripts/release.sh` flags:
 |---|---|
 | `patch` / `minor` / `major` | Semver bump from latest `v*` tag (local + origin max, even if cut off `main`) |
 | `vX.Y.Z` | Explicit tag — must be strictly greater than latest when a latest exists |
-| `--dry-run` | Preflight + gates only; do not tag or push |
+| `--dry-run` | Preflight + gates only; do not tag, push or publish to crates.io |
 | `--skip-php` | Skip PHP gates (Pint, PHPStan, Pest) — **only with `--dry-run`** |
 | `--skip-cli` | Skip CLI gates — **only with `--dry-run`** |
-| `--skip-rust` | Skip the Rust crate's cargo gates (fmt, clippy, test, llvm-cov) — **only with `--dry-run`** |
+| `--skip-rust` | Skip the Rust crate's cargo gates (fmt, clippy, test, llvm-cov) and the `cargo publish --dry-run --locked` check — **only with `--dry-run`** |
 | `--yes` | Non-interactive after you have already confirmed with the user |
 | `--squash` | Fold the commits **not yet on origin** (`origin/<branch>..HEAD`, e.g. the CHANGELOG promotion commit) into one clean commit, `git push` the branch (fast-forward), then gates/tag. Refuses when nothing is unpushed: history already on origin is never rewritten. |
 | `-m` / `--message MSG` | Squash commit message (requires `--squash`). Default: `Release <tag>`. |
@@ -43,7 +43,8 @@ State the chosen version (and that it was explicit or script-default patch) in o
 2. **Never** skip failing quality gates. Fix or abort — gates are whatever `scripts/release.sh` runs.
 3. **Never** create a tag on a dirty working tree.
 4. **Never** release from a branch other than `main` or `master`.
-5. Side effects (tag + push, or squash + branch push) need **explicit user confirmation** in this turn unless they already said e.g. "release patch now" / "ship it" / passed `--yes` after agreeing.
+5. Side effects (tag + push, squash + branch push, crates.io publish) need **explicit user confirmation** in this turn unless they already said e.g. "release patch now" / "ship it" / passed `--yes` after agreeing.
+6. A real release needs a crates.io credential (`CARGO_REGISTRY_TOKEN` or `cargo login`); the script refuses before the confirm without one. If `cargo publish --locked` fails after the tag push, the tag stays: rerun the publish with the command the script prints. **Never** re-tag, delete or move the tag to retry the publish.
 
 ## Procedure
 
@@ -115,6 +116,7 @@ On success:
 Released vX.Y.Z
   commit: <short-sha>
   push:   tag (+ branch if --squash)
+  crates.io: laravel-capabilities X.Y.Z
   next:   Actions split-packages → package remotes + CLI Releases
 ```
 

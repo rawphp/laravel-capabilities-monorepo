@@ -2,7 +2,7 @@
 
 Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
 
-The crate is pre-stable (0.x), and it is not published to crates.io. Apps install it with a Cargo git dependency on [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust).
+The crate is pre-stable (0.x). It is published on crates.io as [`laravel-capabilities`](https://crates.io/crates/laravel-capabilities), one version per release, and its source is mirrored to [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust).
 
 | | |
 |---|---|
@@ -31,10 +31,12 @@ The idempotency identity (actor type, actor id, capability and key) compares byt
 ### 1. Add the crate
 
 ```sh
-cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --tag vX.Y.Z --features mysql
+cargo add laravel-capabilities --features mysql
 ```
 
-Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Replace `vX.Y.Z` with a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages. `--rev` pins a single commit instead. Tags on this repo start with the release after v0.13.0. v0.13.0 itself is tagged only on the monorepo: `cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --tag v0.13.0 --features mysql`.
+Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Each crates.io version matches a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages.
+
+To pin a commit that is not released yet, use a Cargo git dependency instead: `cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --rev <commit> --features mysql` (`--tag vX.Y.Z` pins a release tag). Tags on this repo start with the release after v0.13.0. v0.13.0 itself is tagged only on the monorepo and is not on crates.io: `cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --tag v0.13.0 --features mysql`.
 
 ### 2. Register the provider
 
