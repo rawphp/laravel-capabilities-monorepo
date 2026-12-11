@@ -969,7 +969,7 @@ origin_tag() { git -C "$1/work" ls-remote --tags origin refs/tags/v0.1.1 | awk '
 # refuses before the confirm and the --squash push.
 make_publish_fixture "$_tmp_cr/nocred"
 run_publish_release "$_tmp_cr/nocred" "$_tmp_cr/nocred.log" "$_tmp_cr/cargo-home-empty" "-" "" patch
-if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login' <<<"$_cr_err" \
+if [[ "$_cr_rc" -ne 0 ]] && grep -q '^error: .*cargo login, or export CARGO_REGISTRY_TOKEN when cargo keeps the token in a credential provider' <<<"$_cr_err" \
   && ! grep -q 'aborted' <<<"$_cr_err" && ! grep -q '^publish' "$_tmp_cr/nocred.log" \
   && [[ "$(origin_tag "$_tmp_cr/nocred")" == "none" ]]; then
   pass "release.sh run: no crates.io credential refuses a real release before the confirm, saying to run cargo login"
@@ -1023,10 +1023,11 @@ for _cr_case in \
   "credentials-file-exists:$_tmp_cr/cargo-home-other:-" \
   "default-home:-:-"; do
   IFS=: read -r _cr_name _cr_home _cr_token <<<"$_cr_case"
-  _cr_title="release.sh run: credential case $_cr_name passes the check"
+  _cr_title="release.sh run: credential case $_cr_name passes the check with no warning"
   run_publish_release "$_tmp_cr/cred" "$_tmp_cr/cred-$_cr_name.log" "$_cr_home" "$_cr_token" \
     "publish --dry-run --locked" --yes patch
   if [[ "$_cr_rc" -ne 0 ]] && ! grep -q 'cargo login' <<<"$_cr_err" \
+    && ! grep -qF '==> warning: ' <<<"$_cr_out" \
     && grep -q '^publish --dry-run --locked|' "$_tmp_cr/cred-$_cr_name.log"; then
     pass "$_cr_title"
   else
