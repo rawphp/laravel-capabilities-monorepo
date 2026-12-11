@@ -5,7 +5,12 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 description = "Capability registry and the v1 capability API for Laravel for Rust apps."
-publish = false
+repository = "https://github.com/rawphp/laravel-capabilities-rust"
+homepage = "https://github.com/rawphp/laravel-capabilities-monorepo"
+readme = "README.md"
+keywords = ["laravel", "capabilities", "agents", "api"]
+categories = ["web-programming"]
+exclude = ["tests/"]
 
 [lib]
 name = "laravel_capabilities"

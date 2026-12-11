@@ -11,6 +11,10 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+### Changed
+
+- Published to crates.io.
+
 ## [0.13.0] - 2026-12-11
 
 Tagged on the monorepo only, where the crate's `Cargo.toml` still read `0.1.0`. Install it with

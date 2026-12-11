@@ -65,7 +65,7 @@ Hard invariants shared across packages:
 
 #### 5. `laravel-capabilities` (Rust crate, `packages/laravel-capabilities-rust`)
 
-Laravel for Rust apps install it with a Cargo git dependency on [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust), pinned to a release tag; it is not on crates.io ([crate README](packages/laravel-capabilities-rust/README.md)).
+Laravel for Rust apps install it from crates.io (`cargo add laravel-capabilities --features mysql`); `scripts/release.sh` publishes each release there after the tag push. A Cargo git dependency on [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) pins an unreleased commit ([crate README](packages/laravel-capabilities-rust/README.md)).
 
 | | |
 |---|---|
@@ -96,7 +96,7 @@ Development happens here. On every push to `main` (and every monorepo tag `v*`),
 | `packages/laravel-capabilities-messaging` | [rawphp/laravel-capabilities-messaging](https://github.com/rawphp/laravel-capabilities-messaging) | Composer `rawphp/laravel-capabilities-messaging` |
 | `packages/laravel-capabilities-ai` | [rawphp/laravel-capabilities-ai](https://github.com/rawphp/laravel-capabilities-ai) | Composer `rawphp/laravel-capabilities-ai` |
 | `packages/capabilities-cli` | [rawphp/capabilities-cli](https://github.com/rawphp/capabilities-cli) | Go module + binary `capabilities` |
-| `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | Cargo git dependency `laravel-capabilities` |
+| `packages/laravel-capabilities-rust` | [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust) | crates.io `laravel-capabilities` (Cargo git dependency for an unreleased commit) |
 
 **Docs split the same way:** monorepo-only design/install guides live under [`docs/`](docs/). Package-facing guides live under `packages/*/docs/` and ship with each split repo. Do not link package READMEs into monorepo-only paths with relative `../../docs/` URLs — those break after split.
 
