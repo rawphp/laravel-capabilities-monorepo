@@ -866,7 +866,7 @@ async fn a_token_expires_at_its_expiry() {
 
 #[tokio::test]
 async fn a_row_with_an_unknown_caller_resolves_to_none() {
-    for caller in ["artisan", "agent", "mcp", "job", "", "CLI"] {
+    for caller in ["artisan", "web", "WEB", "agent", "mcp", "job", "", "CLI"] {
         let (db, users, resolver, _) = sql_resolver(Dialect::Sqlite, &[7]);
         db.reply([Reply::Rows(vec![token_row("7", caller, None)])]);
         assert!(resolver.resolve("t").await.unwrap().is_none(), "{caller}");
@@ -1009,7 +1009,16 @@ async fn the_default_token_is_32_os_random_bytes_as_lowercase_hex() {
 
 #[tokio::test]
 async fn issue_rejects_any_caller_but_cli_and_http_before_any_statement() {
-    for caller in ["artisan", "agent", "mcp", "job", "", "CLI", "messaging"] {
+    for caller in [
+        "artisan",
+        "web",
+        "agent",
+        "mcp",
+        "job",
+        "",
+        "CLI",
+        "messaging",
+    ] {
         let (db, users, tokens) = sql_tokens(Dialect::MySql, &[42]);
         let error = tokens.issue("42", "n", caller, None).await.unwrap_err();
         assert_eq!(error, TokenError::InvalidCaller(caller.to_string()));

@@ -328,7 +328,7 @@ async fn capabilities_token_two_issues_print_two_different_tokens() {
 #[tokio::test]
 async fn capabilities_token_rejects_a_caller_other_than_cli_or_http() {
     let (app, _, db, _) = sql_app(Dialect::Sqlite);
-    for caller in ["artisan", "mcp"] {
+    for caller in ["artisan", "web", "mcp"] {
         let result = app
             .command(&format!("capabilities:token 1 --name=x --caller={caller}"))
             .await;
@@ -459,6 +459,59 @@ async fn capabilities_list_prints_name_effective_surfaces_and_mutates() {
     );
     let ops = row("ops-count");
     assert!(ops.contains("artisan") && ops.contains("yes"), "{ops}");
+}
+
+/// Every surface, the default.
+struct Everywhere;
+
+impl Capability<User> for Everywhere {
+    const NAME: &'static str = "everywhere";
+    const DESCRIPTION: &'static str = "Read-only. Every surface.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
+/// `capabilities:list` in an app with `everywhere` registered and its env replaced by `env`.
+async fn everywhere_row(env: &[(&str, &str)]) -> String {
+    let provider = CapabilitiesServiceProvider::<User>::new().add(Everywhere);
+    let app = Application::configure()
+        .replace_env(env.iter().copied().collect::<Env>())
+        .with_providers(|providers| {
+            providers.add(provider);
+        })
+        .create();
+    let result = app.command("capabilities:list").await;
+    result.assert_successful();
+    result
+        .output()
+        .lines()
+        .find(|line| line.contains("everywhere"))
+        .expect("an everywhere row")
+        .to_string()
+}
+
+#[tokio::test]
+async fn capabilities_list_shows_web_among_the_default_surfaces() {
+    let row = everywhere_row(&[]).await;
+    assert!(row.contains("web, http, cli, artisan"), "{row}");
+    let row = everywhere_row(&[("CAPABILITIES_SURFACES", "http,cli")]).await;
+    assert!(row.contains("http, cli") && !row.contains("web"), "{row}");
 }
 
 #[tokio::test]
