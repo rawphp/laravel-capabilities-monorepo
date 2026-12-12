@@ -13,7 +13,7 @@ A capability is one product operation, such as creating an invoice. It is define
 2. **Domain logic goes in `src/actions/`, and `run()` calls it.** A capability's `run` maps its input to an action call and the action's result to its output. It holds no business rules of its own.
 3. **One write path.** A handler that changes the same state as a capability resolves `CapabilityBus<User>` from the container and calls `invoke`. It does not call the action directly. Calling the action would skip authorization, validation and idempotency, and leave two ways to make the same change.
 4. **Authorization uses the app's `#[policy]` types, from inside `authorize`.** Do not check permissions in the handler before invoking, and do not re-check them in `run`. `authorize` has no default, so a capability without one does not compile.
-5. **A handler passes its own `Caller` and never reads `X-Capabilities-Caller`.** The caller comes from the token or from server code: `Caller::Http` from a web handler, `Caller::Artisan` from a command. Never build a `Caller` from a request header, a query parameter or a body field. A client's claim must never choose its own caller.
+5. **A handler passes its own `Caller` and never reads `X-Capabilities-Caller`.** The caller comes from the token or from server code: `Caller::Web` from a session-authenticated web handler, `Caller::Artisan` from a command. No token can carry `web`, so `authorize` can tell a signed-in browser from a token holder with `cx.caller() == Caller::Web`. `Caller` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm. Never build a `Caller` from a request header, a query parameter or a body field. A client's claim must never choose its own caller.
 
 ## Writing a capability
 
@@ -47,7 +47,7 @@ impl Capability<User> for CreateInvoice {
     type Output = Output;
 
     fn surfaces() -> Surfaces {
-        Surfaces::HTTP | Surfaces::CLI
+        Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI
     }
 
     async fn authorize(&self, cx: &Invocation<User>, input: &Input) -> Decision {
@@ -63,9 +63,9 @@ impl Capability<User> for CreateInvoice {
 ```
 
 - `NAME` matches `[a-z0-9][a-z0-9-]*`. `health`, `auth` and `approvals` are reserved. Boot fails on a duplicate or bad name.
-- `surfaces()` defaults to every surface (`http`, `cli`, `artisan`). The app's `CAPABILITIES_SURFACES` can only narrow it.
+- `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`). The app's `CAPABILITIES_SURFACES` can only narrow it.
 - `mutates()` defaults to `true`. Return `false` from a read-only capability; it then takes no idempotency key.
-- `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict`. Any other failure is the pipeline's job, not `run`'s.
+- `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict` for a domain refusal, and `DomainError::internal` (500, retryable) for an infrastructure failure such as a database error. Map such a failure to `internal`, never to `DomainError::new`. Its message goes only to the log; the caller gets a generic one. Any other failure is the pipeline's job, not `run`'s.
 
 ## Invoking from a handler
 
@@ -78,9 +78,9 @@ use laravel_capabilities::{Caller, CapabilityBus};
 use crate::capabilities::invoices::{CreateInvoice, Input};
 
 async fn store(bus: Inject<CapabilityBus<User>>, user: Arc<User>, input: Input) -> laravel::Result<String> {
-    // The caller is this handler's own: never read X-Capabilities-Caller.
+    // A session-authenticated web handler, so the caller is Web: never read X-Capabilities-Caller.
     let invoked = bus
-        .invoke::<CreateInvoice>(user, Caller::Http, &input, None)
+        .invoke::<CreateInvoice>(user, Caller::Web, &input, None)
         .await
         .map_err(|failure| laravel::Error::msg(failure.to_string()))?;
     Ok(invoked.data.to_string())
