@@ -29,9 +29,20 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   An unkeyed caller, whose outcome is not stored, gets "The request could not be completed and
   may have partly run. Check before retrying." A read-only capability wrote nothing, so its
   callers get "The request could not be completed. Retry later."
+- **MCP server** (Cargo feature `mcp`): `Surfaces::MCP`, `Caller::Mcp` (wire name `mcp`) and
+  `POST {prefix}/mcp` in the `api` group, registered when the `mcp` surface is on, even with
+  `http` and `cli` off. Stateless JSON-RPC 2.0 over Streamable HTTP, written by hand with no MCP
+  SDK: `initialize` (protocol `2025-03-26` or `2025-06-18`), `notifications/initialized`,
+  `ping`, `tools/list` and `tools/call`. Tools are the capabilities the `mcp` surface allows; a
+  mutating one's `inputSchema` gains an optional `idempotency_key`. A failed call is an
+  `isError` tool result holding `{code, message, violations}`. Only a token whose caller is `mcp`
+  authenticates there (`capabilities:token --caller=mcp`), and the HTTP API answers an `mcp`
+  token `unauthenticated` on every route. `GET` and `DELETE` on the endpoint answer 405.
 
 ### Changed
 
+- **Breaking:** `mcp` is a reserved capability name, with or without the `mcp` feature: a
+  capability named `mcp` now fails boot with `BootError::ReservedName`.
 - **Breaking:** `Caller` is `#[non_exhaustive]`. A `match` on it outside the crate needs a
   wildcard arm.
 - **Breaking:** the default of `CAPABILITIES_SURFACES` and `RegistryConfig::surfaces` is every
