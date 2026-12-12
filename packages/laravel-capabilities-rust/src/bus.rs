@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::capability::{Actor, Capability, Invocation, internal};
-use crate::error::{ErrorCode, Failure, Violation};
+use crate::error::{ErrorCode, Failure, RUN_INTERNAL_MESSAGE, STORED_INTERNAL_MESSAGE, Violation};
 use crate::idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, StoredOutcome,
 };
@@ -145,6 +145,21 @@ impl<U: Actor> CapabilityBus<U> {
                 )
                 .with_violations(violations));
             }
+        }
+
+        // An `internal` failure from a mutating `run` may have come after it wrote something, so
+        // the caller is told to check first. A stored one also needs a new key, since the key
+        // replays it and never runs `run` again. A read-only `run` wrote nothing and keeps the
+        // plain "Retry later.".
+        if entry.mutates()
+            && let Err(failure) = &mut outcome
+            && failure.code == ErrorCode::Internal
+        {
+            failure.message = match identity {
+                Some(_) => STORED_INTERNAL_MESSAGE,
+                None => RUN_INTERNAL_MESSAGE,
+            }
+            .to_string();
         }
 
         if let Some(identity) = identity {

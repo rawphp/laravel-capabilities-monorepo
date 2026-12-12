@@ -32,7 +32,12 @@ fn config(surfaces: &[&str]) -> CapabilitiesConfig {
 fn the_config_defaults_match_the_spec() {
     let config = CapabilitiesConfig::from_env(&env(&[]));
     assert_eq!(config.prefix, "capabilities");
-    assert_eq!(config.surfaces, ["http", "cli", "artisan"]);
+    assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+    assert_eq!(
+        config.surfaces,
+        laravel_capabilities::Surfaces::all().names(),
+        "unset means every compiled surface"
+    );
     assert!(config.validate_output);
     assert_eq!(config.idempotency_ttl_hours, 24);
 
@@ -49,7 +54,11 @@ fn a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes() {
     // that serve none.
     for blank in ["", "null", "(empty)"] {
         let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", blank)]));
-        assert_eq!(config.surfaces, ["http", "cli", "artisan"], "{blank:?}");
+        assert_eq!(
+            config.surfaces,
+            ["web", "http", "cli", "artisan"],
+            "{blank:?}"
+        );
     }
     let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", "artisan")]));
     let mount = provider().mount(&config).expect("mounts");
@@ -130,6 +139,40 @@ fn the_mount_routes_follow_the_configured_prefix() {
 fn without_http_or_cli_the_mount_has_no_routes() {
     let mount = provider().mount(&config(&["artisan"])).expect("mounts");
     assert!(mount.routes().is_empty());
+}
+
+#[test]
+fn web_alone_serves_no_capability_routes_and_narrows_the_global_set() {
+    // The capability API is token-only; a browser reaches the bus through the app's own web
+    // routes, so a web-only config mounts nothing here.
+    let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", "web")]));
+    let mount = provider().mount(&config).expect("mounts");
+    assert!(mount.routes().is_empty());
+    assert_eq!(
+        mount.bus().registry().global_surfaces(),
+        laravel_capabilities::Surfaces::WEB
+    );
+}
+
+#[test]
+fn a_set_surfaces_env_narrows_web_out() {
+    let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", "http,cli")]));
+    let mount = provider().mount(&config).expect("mounts");
+    let global = mount.bus().registry().global_surfaces();
+    assert!(!global.allows(laravel_capabilities::Caller::Web));
+    assert_eq!(global.names(), ["http", "cli"]);
+}
+
+#[test]
+fn the_default_config_mounts_web_in_the_global_set() {
+    let mount = provider()
+        .mount(&CapabilitiesConfig::default())
+        .expect("mounts");
+    assert_eq!(
+        mount.bus().registry().global_surfaces(),
+        laravel_capabilities::Surfaces::all()
+    );
+    assert!(!mount.routes().is_empty());
 }
 
 #[test]

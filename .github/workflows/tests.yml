@@ -90,8 +90,11 @@ jobs:
           coverage: none
           tools: composer:v2
 
+      # This job runs only the test suites, not the formatter. Pint below 1.32.2 is blocked by
+      # advisory PKSA-dsy9-9bhh-pkx6 and 1.32.2+ needs PHP 8.3, so no pint resolves on PHP 8.2.
       - name: Resolve illuminate ${{ matrix.illuminate }} (${{ matrix.stability }})
         run: |
+          composer remove --dev laravel/pint --no-update --no-interaction
           composer require "illuminate/support:${{ matrix.illuminate }}" --no-update --no-interaction
           composer update --${{ matrix.stability }} --with-all-dependencies --no-interaction --prefer-dist --no-progress
 

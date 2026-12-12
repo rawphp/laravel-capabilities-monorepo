@@ -3,6 +3,7 @@
 use laravel::config::Section;
 
 use crate::registry::RegistryConfig;
+use crate::surface::Surfaces;
 
 /// The prefix, surfaces, output validation and idempotency TTL of the capability API.
 #[derive(Debug, Clone, Section)]
@@ -10,13 +11,10 @@ pub struct CapabilitiesConfig {
     /// The path under the app's `api` prefix that every route lives under.
     #[env("CAPABILITIES_PREFIX", default = "capabilities")]
     pub prefix: String,
-    /// The surfaces enabled for every capability. Without `http` and `cli` no route is served.
-    /// The env reads a blank, `null` or `(empty)` value as unset, which is the default.
-    #[env(
-        "CAPABILITIES_SURFACES",
-        separator = ",",
-        default = vec!["http".to_owned(), "cli".to_owned(), "artisan".to_owned()]
-    )]
+    /// The surfaces enabled for every capability; unset, every surface the crate compiles. A
+    /// set value can only narrow that. Without `http` and `cli` no route is served. The env reads
+    /// a blank, `null` or `(empty)` value as unset.
+    #[env("CAPABILITIES_SURFACES", separator = ",", default = Surfaces::all_names())]
     pub surfaces: Vec<String>,
     /// Check each `run` output against its schema.
     #[env("CAPABILITIES_VALIDATE_OUTPUT", default = true)]

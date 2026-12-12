@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -82,6 +83,7 @@ func Run(ctx context.Context, opts Options) *Result {
 
 	// --retry-last reuses the stored key; with no fresh input it also replays the
 	// stored body, so the server sees the same request hash and replays (no 409).
+	// It never switches keys by itself; a key the user passes wins over the stored one.
 	var last *LastRun
 	if opts.RetryLast {
 		l, lerr := loadLastRun(opts)
@@ -155,7 +157,7 @@ func Run(ctx context.Context, opts Options) *Result {
 
 	// Idempotency key
 	key := opts.IdempotencyKey
-	if last != nil {
+	if last != nil && strings.TrimSpace(key) == "" {
 		key = last.IdempotencyKey
 	}
 	key = EnsureIdempotencyKey(key)
@@ -200,6 +202,9 @@ func Run(ctx context.Context, opts Options) *Result {
 			_ = opts.Catalog.Cache.Invalidate(opts.Capability)
 		}
 		appendStderr(res, apiRes.Err.Error())
+		if retryableServerFailure(apiRes) {
+			appendStderr(res, newKeyHint(key))
+		}
 		// Machine envelope on stdout for structured server errors.
 		if len(apiRes.Body) > 0 {
 			res.Stdout = string(apiRes.Body)
@@ -340,6 +345,25 @@ func lastRunPath(opts Options) string {
 		return opts.Store.LastRunPath(profile)
 	}
 	return ""
+}
+
+// retryableServerFailure reports whether the server itself answered 500 with a retryable
+// `internal` envelope. A server may have stored that outcome on the key, and then replays it for
+// a retry under the same key. A network error, a redirect, a non-envelope body and the retryable
+// `conflict` of a key still processing are not server failures of that kind.
+func retryableServerFailure(res *api.Response) bool {
+	e := res.Envelope.Error
+	return res.StatusCode == http.StatusInternalServerError && !res.Envelope.OK && e != nil &&
+		e.Code == api.CodeInternal && e.Retryable
+}
+
+// newKeyHint says how --retry-last treats the key after a retryable server failure and names a
+// ready new key. It claims nothing about whether the server stored the failure, which the CLI
+// cannot tell; the server's message says that. The CLI never switches keys by itself, because a
+// 500 does not prove the operation did not happen.
+func newKeyHint(key string) string {
+	return fmt.Sprintf("--retry-last alone reuses Idempotency-Key %s. "+
+		"To send the same input under a new key, use --retry-last --idempotency-key=%s\n", key, EnsureIdempotencyKey(""))
 }
 
 func saveLastRun(opts Options, capability, key string, input []byte) error {

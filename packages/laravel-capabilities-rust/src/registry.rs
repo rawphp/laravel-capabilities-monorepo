@@ -17,8 +17,8 @@ const RESERVED: [&str; 3] = ["health", "auth", "approvals"];
 /// What the registry boots with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryConfig {
-    /// The surfaces enabled for every capability. A capability's own surfaces can only narrow
-    /// this set.
+    /// The surfaces enabled for every capability; by default every surface the crate compiles.
+    /// A capability's own surfaces can only narrow this set.
     pub surfaces: Vec<String>,
     /// Check each `run` output against its schema; a mismatch is `output_invalid`.
     pub validate_output: bool,
@@ -29,7 +29,7 @@ pub struct RegistryConfig {
 impl Default for RegistryConfig {
     fn default() -> Self {
         Self {
-            surfaces: vec!["http".to_string(), "cli".to_string(), "artisan".to_string()],
+            surfaces: Surfaces::all_names(),
             validate_output: true,
             idempotency_ttl_hours: 24,
         }

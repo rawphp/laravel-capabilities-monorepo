@@ -6,6 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::log::Log;
 use common::{
     CreateInput, MessageInput, Probe, RefCreate, RefEcho, User, harness, harness_with, user,
 };
@@ -308,7 +309,7 @@ impl Capability<User> for LooseCap {
 
 #[tokio::test]
 async fn input_that_fails_to_deserialize_is_validation_failed_at_root() {
-    assert!(AuditRecorder::results().is_empty());
+    assert!(Log::audit_results().is_empty());
     let probe = Arc::new(Probe::default());
     let h = harness_with(
         RegistryBuilder::new().add(LooseCap(probe.clone())),
@@ -331,7 +332,7 @@ async fn input_that_fails_to_deserialize_is_validation_failed_at_root() {
     assert_eq!(h.probe.total_runs(), 0);
     assert!(h.store.is_empty());
     assert!(
-        AuditRecorder::results().is_empty(),
+        Log::audit_results().is_empty(),
         "a deserialize failure writes no audit line"
     );
 }
@@ -785,7 +786,7 @@ async fn output_that_fails_its_schema_is_output_invalid_and_stored() {
 
 #[tokio::test]
 async fn output_invalid_is_audited() {
-    assert!(AuditRecorder::results().is_empty());
+    assert!(Log::audit_results().is_empty());
     let h = harness();
     let failure = h
         .bus
@@ -799,7 +800,7 @@ async fn output_invalid_is_audited() {
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::OutputInvalid);
-    assert_eq!(AuditRecorder::results(), ["output_invalid"]);
+    assert_eq!(Log::audit_results(), ["output_invalid"]);
 }
 
 #[tokio::test]
@@ -962,63 +963,9 @@ fn a_failure_round_trips_through_json() {
     assert_eq!(back, failure);
 }
 
-thread_local! {
-    static AUDIT_RESULTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Records the `result` of every `capabilities::audit` event, per thread. It is the global
-/// subscriber: a scoped one (`set_default`) misses events whenever another test thread
-/// registers the audit callsite first, because `tracing` then caches it as disabled.
-struct AuditRecorder;
-
-impl AuditRecorder {
-    /// Install the recorder once and return the lines this thread has written so far.
-    fn results() -> Vec<String> {
-        static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| tracing::subscriber::set_global_default(AuditRecorder).unwrap());
-        AUDIT_RESULTS.with(|lines| lines.borrow().clone())
-    }
-}
-
-impl tracing::Subscriber for AuditRecorder {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Result(String);
-        impl tracing::field::Visit for Result {
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                if field.name() == "result" {
-                    self.0 = value.to_string();
-                }
-            }
-
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
-        }
-        if event.metadata().target() == "capabilities::audit" {
-            let mut result = Result(String::new());
-            event.record(&mut result);
-            AUDIT_RESULTS.with(|lines| lines.borrow_mut().push(result.0));
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[tokio::test]
 async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
-    assert!(AuditRecorder::results().is_empty());
+    assert!(Log::audit_results().is_empty());
     let h = harness();
     let call = |key: &'static str| {
         h.bus.invoke_value(
@@ -1031,14 +978,10 @@ async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
     };
 
     call("k1").await.unwrap();
-    assert_eq!(
-        AuditRecorder::results(),
-        ["success"],
-        "a run writes one line"
-    );
+    assert_eq!(Log::audit_results(), ["success"], "a run writes one line");
     assert!(call("k1").await.unwrap().idempotent_replay);
     assert_eq!(
-        AuditRecorder::results(),
+        Log::audit_results(),
         ["success"; 2],
         "a replay writes one line"
     );
@@ -1052,7 +995,7 @@ async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::ValidationFailed);
     assert_eq!(
-        AuditRecorder::results().len(),
+        Log::audit_results().len(),
         2,
         "a validation failure writes none"
     );
@@ -1060,7 +1003,7 @@ async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
     h.probe.deny("ref-create");
     assert_eq!(call("k2").await.unwrap_err().code, ErrorCode::Forbidden);
     assert_eq!(
-        AuditRecorder::results(),
+        Log::audit_results(),
         ["success", "success", "forbidden"],
         "an authorize deny writes one line"
     );
@@ -1078,7 +1021,7 @@ async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Forbidden);
     assert_eq!(
-        AuditRecorder::results(),
+        Log::audit_results(),
         ["success", "success", "forbidden", "forbidden"],
         "a surface deny writes one line"
     );
@@ -1095,9 +1038,5 @@ async fn runs_replays_and_denies_are_audited_and_other_early_exits_are_not() {
         .await
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Internal);
-    assert_eq!(
-        AuditRecorder::results().len(),
-        4,
-        "a failed claim writes none"
-    );
+    assert_eq!(Log::audit_results().len(), 4, "a failed claim writes none");
 }

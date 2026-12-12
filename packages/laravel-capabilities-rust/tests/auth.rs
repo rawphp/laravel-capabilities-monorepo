@@ -60,7 +60,7 @@ async fn a_token_resolves_to_its_user_and_caller() {
 #[tokio::test]
 async fn a_row_with_another_caller_never_resolves() {
     let (r, _) = resolver();
-    for caller in ["artisan", "admin", "CLI", ""] {
+    for caller in ["artisan", "web", "admin", "CLI", ""] {
         let token = r.issue(user(1), caller, None);
         assert_eq!(resolve(&r, &token).await, None, "{caller}");
     }
