@@ -26,7 +26,9 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   The failure may have come after `run` wrote something, so a keyed caller gets "The request
   could not be completed and may have partly run. Check before retrying with a new idempotency
   key."
-  An unkeyed caller, whose outcome is not stored, gets "… Retry later."
+  An unkeyed caller, whose outcome is not stored, gets "The request could not be completed and
+  may have partly run. Check before retrying." A read-only capability wrote nothing, so its
+  callers get "The request could not be completed. Retry later."
 
 ### Changed
 

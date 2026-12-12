@@ -65,13 +65,41 @@ impl Capability<User> for WebBroken {
     }
 }
 
+/// `WebBroken`, read-only: a failed read wrote nothing, so a plain retry is safe.
+struct WebBrokenRead(Arc<Probe>);
+
+impl Capability<User> for WebBrokenRead {
+    const NAME: &'static str = "web-broken-read";
+    const DESCRIPTION: &'static str = "Read-only. run fails with internal.";
+    type Input = MessageInput;
+    type Output = CountOutput;
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &MessageInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: MessageInput,
+    ) -> Result<CountOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Err(DomainError::internal(DETAIL))
+    }
+}
+
 struct Bus {
     bus: CapabilityBus<User>,
     probe: Arc<Probe>,
     store: Arc<InMemoryIdempotencyStore>,
 }
 
-/// A bus with `web-count`, `web-broken` and `ref-http-only` on the config's surfaces.
+/// A bus with `web-count`, `web-broken`, `web-broken-read` and `ref-http-only` on the config's
+/// surfaces.
 fn bus(surfaces: Option<&[&str]>) -> Bus {
     let probe = Arc::new(Probe::default());
     let mut config = RegistryConfig::default();
@@ -81,6 +109,7 @@ fn bus(surfaces: Option<&[&str]>) -> Bus {
     let registry = RegistryBuilder::<User>::new()
         .add(WebCount(probe.clone()))
         .add(WebBroken(probe.clone()))
+        .add(WebBrokenRead(probe.clone()))
         .add(RefHttpOnly(probe.clone()))
         .build(&config)
         .expect("the registry boots");
@@ -92,8 +121,13 @@ fn bus(surfaces: Option<&[&str]>) -> Bus {
     }
 }
 
-/// The message an unkeyed `internal` failure carries.
+/// The message of an `internal` failure that wrote nothing: one raised before `run`, or by a
+/// read-only `run`.
 const GENERIC_INTERNAL: &str = "The request could not be completed. Retry later.";
+
+/// The message of an unkeyed `internal` failure from a mutating `run`, which may have written.
+const RUN_INTERNAL: &str =
+    "The request could not be completed and may have partly run. Check before retrying.";
 
 /// The message an `internal` failure stored on an idempotency key carries: that key replays it.
 const STORED_INTERNAL: &str = "The request could not be completed and may have partly run. Check before retrying with a new idempotency key.";
@@ -288,7 +322,7 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
 }
 
 #[tokio::test]
-async fn an_unkeyed_internal_error_is_not_stored_and_says_retry_later() {
+async fn an_unkeyed_internal_error_from_a_mutating_run_is_not_stored_and_says_to_check() {
     let b = bus(None);
     for _ in 0..2 {
         let failure = b
@@ -305,13 +339,39 @@ async fn an_unkeyed_internal_error_is_not_stored_and_says_retry_later() {
         assert_eq!(failure.code, ErrorCode::Internal);
         assert!(failure.retryable);
         assert_eq!(
-            failure.message, GENERIC_INTERNAL,
-            "nothing is stored to replay"
+            failure.message, RUN_INTERNAL,
+            "nothing is stored to replay, and run may have written"
         );
         assert!(failure.violations.is_empty());
     }
     assert!(b.store.is_empty(), "an unkeyed invoke stores nothing");
     assert_eq!(b.probe.runs("web-broken"), 2, "each unkeyed call runs");
+}
+
+#[tokio::test]
+async fn an_internal_error_from_a_read_only_run_says_retry_later_with_or_without_a_key() {
+    let b = bus(None);
+    for key in [None, Some("read-key")] {
+        let failure = b
+            .bus
+            .invoke_value(
+                "web-broken-read",
+                user(1),
+                Caller::Web,
+                json!({ "message": "x" }),
+                key,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, ErrorCode::Internal);
+        assert!(failure.retryable);
+        assert_eq!(
+            failure.message, GENERIC_INTERNAL,
+            "a failed read wrote nothing"
+        );
+    }
+    assert!(b.store.is_empty(), "a read-only invoke stores nothing");
+    assert_eq!(b.probe.runs("web-broken-read"), 2);
 }
 
 #[test]

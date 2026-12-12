@@ -15,10 +15,11 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 - **`run --retry-last --idempotency-key=KEY` sends the last input under `KEY`.** Before, the
   stored key won over the one passed. `--retry-last` alone still reuses the last key.
-- **`run` warns after a stored server failure.** When the server answers HTTP 500 with a
-  retryable `internal` envelope, it has stored that failure on the key and replays it, and the
-  operation may already have happened. The CLI says so on stderr and prints a new key to pass
-  with `--retry-last` once the user has checked. It never switches keys by itself.
+- **`run` offers a new key after a retryable server failure.** When the server answers HTTP 500
+  with a retryable `internal` envelope, the CLI says on stderr that `--retry-last` alone reuses
+  the key and prints a new key to pass with `--idempotency-key`. It never switches keys by
+  itself: a server error does not prove the operation did not happen, and a server that stored
+  the failure replays it for the old key.
 
 ## [0.13.1] - 2026-12-11
 

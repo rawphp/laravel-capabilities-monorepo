@@ -174,8 +174,14 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// The message a caller sees for an `internal` failure; the detail goes only to the log.
+/// The message a caller sees for an `internal` failure that wrote nothing: one raised before
+/// `run`, or by a read-only `run`. The detail goes only to the log.
 pub(crate) const INTERNAL_MESSAGE: &str = "The request could not be completed. Retry later.";
+
+/// The message of an unkeyed `internal` failure from a mutating `run`, which may have come after
+/// `run` wrote something.
+pub(crate) const RUN_INTERNAL_MESSAGE: &str =
+    "The request could not be completed and may have partly run. Check before retrying.";
 
 /// The message of an `internal` failure stored on an idempotency key. That key replays it and
 /// never runs `run` again, so only a new key runs it again. The failure may have come after
@@ -265,10 +271,12 @@ impl DomainError {
 
     /// `internal`, 500 and retryable: an infrastructure failure, such as a database that does
     /// not answer. The message is logged at error level, and violations added to it are dropped
-    /// too. The outcome is stored on the idempotency key and replayed like any other, so a keyed
-    /// caller sees "The request could not be completed and may have partly run. Check before
-    /// retrying with a new idempotency key." An unkeyed caller, whose outcome is not stored, sees "The request could not be completed.
-    /// Retry later."
+    /// too. The outcome is stored on the idempotency key and replayed like any other. From a
+    /// mutating capability, a keyed caller sees "The request could not be completed and may have
+    /// partly run. Check before retrying with a new idempotency key." and an unkeyed caller, whose
+    /// outcome is not stored, sees "The request could not be completed and may have partly run.
+    /// Check before retrying." From a read-only capability, which wrote nothing, the caller sees
+    /// "The request could not be completed. Retry later."
     pub fn internal(message: impl Into<String>) -> Self {
         Self::with_code(ErrorCode::Internal, message)
     }

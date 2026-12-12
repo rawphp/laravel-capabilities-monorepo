@@ -261,26 +261,39 @@ func TestRetrylastkeepskeyafteranyfailure(t *testing.T) {
 	}
 }
 
-// After a stored retryable internal failure the CLI warns that the operation may already have
-// happened and names a ready new key; it does not send one by itself.
-func TestStoredinternalfailurewarnsandoffersanewkey(t *testing.T) {
-	_, _, first, retry := retryLastAfter(t, retryOnce(http.StatusInternalServerError, storedInternal))
-	for _, want := range []string{"stored this failure on Idempotency-Key first", "may already have happened", "--retry-last --idempotency-key="} {
-		if !strings.Contains(first.Stderr, want) {
-			t.Fatalf("missing %q in %q", want, first.Stderr)
-		}
+// After a retryable internal 500 the CLI says how --retry-last treats the key and names a ready
+// new key, without sending it. The CLI cannot tell whether the server stored the failure (a
+// failed claim stores nothing and says "Retry later."), so the hint claims nothing about that;
+// the server's own message says whether to check first.
+func TestRetryableinternalfailureoffersanewkey(t *testing.T) {
+	cases := map[string]string{
+		"stored":   storedInternal,
+		"unstored": `{"ok":false,"error":{"code":"internal","message":"The request could not be completed. Retry later.","retryable":true}}`,
 	}
-	offered := first.Stderr[strings.Index(first.Stderr, "--idempotency-key=")+len("--idempotency-key="):]
-	offered = strings.Fields(offered)[0]
-	if offered == "" || offered == "first" {
-		t.Fatalf("offered key %q", offered)
-	}
-	if strings.Contains(retry.Stderr, "may already have happened") {
-		t.Fatal("a successful retry warns nothing:", retry.Stderr)
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, _, first, retry := retryLastAfter(t, retryOnce(http.StatusInternalServerError, body))
+			for _, want := range []string{"--retry-last alone reuses Idempotency-Key first", "--retry-last --idempotency-key="} {
+				if !strings.Contains(first.Stderr, want) {
+					t.Fatalf("missing %q in %q", want, first.Stderr)
+				}
+			}
+			if strings.Contains(first.Stderr, "stored") {
+				t.Fatal("the CLI cannot know the failure was stored:", first.Stderr)
+			}
+			offered := first.Stderr[strings.Index(first.Stderr, "--idempotency-key=")+len("--idempotency-key="):]
+			offered = strings.Fields(offered)[0]
+			if offered == "" || offered == "first" {
+				t.Fatalf("offered key %q", offered)
+			}
+			if strings.Contains(retry.Stderr, "--idempotency-key=") {
+				t.Fatal("a successful retry offers nothing:", retry.Stderr)
+			}
+		})
 	}
 }
 
-func TestOnlyastoredretryableinternalwarns(t *testing.T) {
+func TestOnlyaretryableinternal500offersanewkey(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
 		"processing conflict": retryOnce(http.StatusConflict,
 			`{"ok":false,"error":{"code":"conflict","message":"still processing","retryable":true}}`),
@@ -295,7 +308,7 @@ func TestOnlyastoredretryableinternalwarns(t *testing.T) {
 	for name, handler := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, _, first, _ := retryLastAfter(t, handler)
-			if strings.Contains(first.Stderr, "may already have happened") {
+			if strings.Contains(first.Stderr, "--idempotency-key=") {
 				t.Fatal(first.Stderr)
 			}
 		})
