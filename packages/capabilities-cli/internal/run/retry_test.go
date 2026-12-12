@@ -211,12 +211,12 @@ func retryOnce(status int, body string) http.HandlerFunc {
 }
 
 // retryLastAfter runs once with key "first", then --retry-last with no key and no input, and
-// returns the keys and bodies the server saw and the retry's result.
-func retryLastAfter(t *testing.T, handler http.HandlerFunc) (keys, bodies []string, retry *Result) {
+// returns the keys and bodies the server saw and both results.
+func retryLastAfter(t *testing.T, handler http.HandlerFunc) (keys, bodies []string, first, retry *Result) {
 	t.Helper()
 	opts, rec := harness(t, handler)
 	opts.IdempotencyKey = "first"
-	first := Run(context.Background(), opts)
+	first = Run(context.Background(), opts)
 	if first.ExitCode == ExitOK {
 		t.Fatal("the first run should fail", first.Stdout)
 	}
@@ -229,28 +229,16 @@ func retryLastAfter(t *testing.T, handler http.HandlerFunc) (keys, bodies []stri
 		t.Fatal(retry.ExitCode, retry.Stderr)
 	}
 	keys, bodies = append(keys, rec.Key), append(bodies, string(rec.Body))
-	return keys, bodies, retry
+	return keys, bodies, first, retry
 }
 
-func TestRetrylastafterretryableserverinternalmintsfreshkey(t *testing.T) {
-	keys, bodies, retry := retryLastAfter(t, retryOnce(http.StatusInternalServerError,
-		`{"ok":false,"error":{"code":"internal","message":"The request could not be completed. Retry with a new idempotency key.","retryable":true}}`))
-	if keys[1] == "first" || keys[1] == "" {
-		t.Fatalf("the server stored the failure on %q, so the retry needs a new key: %q", keys[0], keys[1])
-	}
-	if retry.IdempotencyKey != keys[1] {
-		t.Fatal(retry.IdempotencyKey, keys[1])
-	}
-	if bodies[1] != bodies[0] {
-		t.Fatalf("the retry keeps the input: %s vs %s", bodies[0], bodies[1])
-	}
-	if !strings.Contains(retry.Stderr, "new Idempotency-Key") {
-		t.Fatal(retry.Stderr)
-	}
-}
+const storedInternal = `{"ok":false,"error":{"code":"internal","message":"The request could not be completed and may have partly run. Check before retrying with a new idempotency key.","retryable":true}}`
 
-func TestRetrylastkeepskeyafterfailuresthatarenotastoredserverinternal(t *testing.T) {
+// A 500 does not prove nothing was written, so --retry-last never switches keys by itself:
+// after a stored internal failure it reuses the key, and the server replays that failure.
+func TestRetrylastkeepskeyafteranyfailure(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
+		"stored retryable internal": retryOnce(http.StatusInternalServerError, storedInternal),
 		"processing conflict": retryOnce(http.StatusConflict,
 			`{"ok":false,"error":{"code":"conflict","message":"still processing","retryable":true}}`),
 		"internal not retryable": retryOnce(http.StatusInternalServerError,
@@ -262,15 +250,53 @@ func TestRetrylastkeepskeyafterfailuresthatarenotastoredserverinternal(t *testin
 	}
 	for name, handler := range cases {
 		t.Run(name, func(t *testing.T) {
-			keys, bodies, retry := retryLastAfter(t, handler)
-			if keys[1] != "first" {
+			keys, bodies, _, retry := retryLastAfter(t, handler)
+			if keys[1] != "first" || retry.IdempotencyKey != "first" {
 				t.Fatalf("the retry must reuse the key: %q", keys[1])
 			}
 			if bodies[1] != bodies[0] {
 				t.Fatalf("%s vs %s", bodies[0], bodies[1])
 			}
-			if strings.Contains(retry.Stderr, "new Idempotency-Key") {
-				t.Fatal(retry.Stderr)
+		})
+	}
+}
+
+// After a stored retryable internal failure the CLI warns that the operation may already have
+// happened and names a ready new key; it does not send one by itself.
+func TestStoredinternalfailurewarnsandoffersanewkey(t *testing.T) {
+	_, _, first, retry := retryLastAfter(t, retryOnce(http.StatusInternalServerError, storedInternal))
+	for _, want := range []string{"stored this failure on Idempotency-Key first", "may already have happened", "--retry-last --idempotency-key="} {
+		if !strings.Contains(first.Stderr, want) {
+			t.Fatalf("missing %q in %q", want, first.Stderr)
+		}
+	}
+	offered := first.Stderr[strings.Index(first.Stderr, "--idempotency-key=")+len("--idempotency-key="):]
+	offered = strings.Fields(offered)[0]
+	if offered == "" || offered == "first" {
+		t.Fatalf("offered key %q", offered)
+	}
+	if strings.Contains(retry.Stderr, "may already have happened") {
+		t.Fatal("a successful retry warns nothing:", retry.Stderr)
+	}
+}
+
+func TestOnlyastoredretryableinternalwarns(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"processing conflict": retryOnce(http.StatusConflict,
+			`{"ok":false,"error":{"code":"conflict","message":"still processing","retryable":true}}`),
+		"internal not retryable": retryOnce(http.StatusInternalServerError,
+			`{"ok":false,"error":{"code":"internal","message":"x","retryable":false}}`),
+		"internal envelope on another status": retryOnce(http.StatusBadGateway,
+			`{"ok":false,"error":{"code":"internal","message":"x","retryable":true}}`),
+		"another retryable code on a 500": retryOnce(http.StatusInternalServerError,
+			`{"ok":false,"error":{"code":"conflict","message":"x","retryable":true}}`),
+		"non-envelope 500": retryOnce(http.StatusInternalServerError, `<html>oops</html>`),
+	}
+	for name, handler := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, _, first, _ := retryLastAfter(t, handler)
+			if strings.Contains(first.Stderr, "may already have happened") {
+				t.Fatal(first.Stderr)
 			}
 		})
 	}
@@ -314,20 +340,21 @@ func TestRetrylastkeepskeyafteranetworkfailure(t *testing.T) {
 	if retry.ExitCode != ExitOK || key != "first" || body != sent {
 		t.Fatalf("exit %d, key %q, body %s: %s", retry.ExitCode, key, body, retry.Stderr)
 	}
-	if strings.Contains(retry.Stderr, "new Idempotency-Key") {
-		t.Fatal(retry.Stderr)
-	}
 }
 
+// A key the user passes wins over the one --retry-last stored, which is how a user who has
+// checked the operation did not happen runs it again; the stored input is still replayed.
 func TestRetrylastafterstoredfailureusesamanualkeyandthenreusesthenewkey(t *testing.T) {
 	opts, rec := harness(t, retryOnce(http.StatusInternalServerError,
 		`{"ok":false,"error":{"code":"internal","message":"x","retryable":true}}`))
 	opts.IdempotencyKey = "first"
 	_ = Run(context.Background(), opts)
+	sent := string(rec.Body)
 	opts.RetryLast = true
 	opts.IdempotencyKey = "manual"
-	if res := Run(context.Background(), opts); res.ExitCode != ExitOK || rec.Key != "manual" {
-		t.Fatalf("exit %d, key %q", res.ExitCode, rec.Key)
+	opts.InputJSON = nil
+	if res := Run(context.Background(), opts); res.ExitCode != ExitOK || rec.Key != "manual" || string(rec.Body) != sent {
+		t.Fatalf("exit %d, key %q, body %s", res.ExitCode, rec.Key, rec.Body)
 	}
 	opts.IdempotencyKey = ""
 	if res := Run(context.Background(), opts); res.ExitCode != ExitOK || rec.Key != "manual" {

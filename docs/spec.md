@@ -2332,7 +2332,7 @@ Catalog metadata may expose `"idempotent": "optional" | "required" | "none"` so 
 
 1. Each `capabilities run` generates a new UUID key by default.  
 2. `--idempotency-key=` overrides for intentional retries of the **same** logical operation.  
-3. Retries after network failure should **reuse** the same key (CLI may persist last key in session for `--retry-last`). A server that answered HTTP 500 with a retryable `internal` envelope stored that failure on the key, so `--retry-last` then sends the same input under a **new** key.  
+3. Retries after network failure should **reuse** the same key (CLI may persist last key in session for `--retry-last`). A server that answered HTTP 500 with a retryable `internal` envelope stored that failure on the key, and the operation may already have happened, so the CLI never switches keys by itself: it warns, and `--retry-last --idempotency-key=` sends the same input under a **new** key the user chose.  
 4. Local schema validation still runs before send; replay happens only on the server.
 
 #### Approval path

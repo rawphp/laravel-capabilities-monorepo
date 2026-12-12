@@ -74,8 +74,8 @@ impl ErrorCode {
 
     /// Whether a new request may succeed where this one failed. When the failure is an outcome
     /// of `run` stored on an idempotency key, a retry under that key replays it and does not run
-    /// the capability again, so that retry needs a fresh key. A stored `internal` failure's
-    /// message says so.
+    /// the capability again, so only a fresh key runs it again. A stored `internal` failure's
+    /// message says so, and says to check first, since the failure may have come after a write.
     pub const fn retryable(self) -> bool {
         self.row().3
     }
@@ -178,9 +178,9 @@ impl std::error::Error for Failure {}
 pub(crate) const INTERNAL_MESSAGE: &str = "The request could not be completed. Retry later.";
 
 /// The message of an `internal` failure stored on an idempotency key. That key replays it and
-/// never runs `run` again, so the caller needs a new key.
-pub(crate) const STORED_INTERNAL_MESSAGE: &str =
-    "The request could not be completed. Retry with a new idempotency key.";
+/// never runs `run` again, so only a new key runs it again. The failure may have come after
+/// `run` wrote something, so the message says to check first.
+pub(crate) const STORED_INTERNAL_MESSAGE: &str = "The request could not be completed and may have partly run. Check before retrying with a new idempotency key.";
 
 /// Log an internal failure's detail at error level and return the generic failure.
 pub(crate) fn internal_failure(capability: Option<&str>, details: impl fmt::Display) -> Failure {
@@ -266,8 +266,8 @@ impl DomainError {
     /// `internal`, 500 and retryable: an infrastructure failure, such as a database that does
     /// not answer. The message is logged at error level, and violations added to it are dropped
     /// too. The outcome is stored on the idempotency key and replayed like any other, so a keyed
-    /// caller sees "The request could not be completed. Retry with a new idempotency key." An
-    /// unkeyed caller, whose outcome is not stored, sees "The request could not be completed.
+    /// caller sees "The request could not be completed and may have partly run. Check before
+    /// retrying with a new idempotency key." An unkeyed caller, whose outcome is not stored, sees "The request could not be completed.
     /// Retry later."
     pub fn internal(message: impl Into<String>) -> Self {
         Self::with_code(ErrorCode::Internal, message)

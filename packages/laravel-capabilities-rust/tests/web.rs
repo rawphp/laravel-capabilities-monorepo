@@ -3,8 +3,9 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use common::log::Log;
 use common::{CountOutput, MessageInput, NameInput, Probe, RefHttpOnly, User, user};
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::{
@@ -95,8 +96,7 @@ fn bus(surfaces: Option<&[&str]>) -> Bus {
 const GENERIC_INTERNAL: &str = "The request could not be completed. Retry later.";
 
 /// The message an `internal` failure stored on an idempotency key carries: that key replays it.
-const STORED_INTERNAL: &str =
-    "The request could not be completed. Retry with a new idempotency key.";
+const STORED_INTERNAL: &str = "The request could not be completed and may have partly run. Check before retrying with a new idempotency key.";
 
 fn identity(capability: &str, key: &str) -> IdempotencyIdentity {
     IdempotencyIdentity::new("user", "1", capability, key)
@@ -405,89 +405,4 @@ async fn the_audit_line_names_the_caller_that_invoked() {
             "the audit line carries no input: {line}"
         );
     }
-}
-
-#[derive(Debug, Clone)]
-struct Line {
-    level: tracing::Level,
-    target: String,
-    text: String,
-}
-
-thread_local! {
-    static LINES: std::cell::RefCell<Vec<Line>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The audit target the bus writes one line to per audited invocation.
-const AUDIT: &str = "capabilities::audit";
-
-/// Records every error-level event and every audit line, per thread, with its fields as text.
-/// It is the global subscriber: a scoped one misses events whenever another test thread
-/// registers the callsite first, because `tracing` then caches it as disabled.
-struct Log;
-
-impl Log {
-    /// Install the recorder once and return the lines this thread has written so far.
-    fn all() -> Vec<Line> {
-        static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| tracing::subscriber::set_global_default(Log).unwrap());
-        LINES.with(|lines| lines.borrow().clone())
-    }
-
-    /// The error-level lines this thread has written so far.
-    fn errors() -> Vec<Line> {
-        Self::all()
-            .into_iter()
-            .filter(|line| line.level == tracing::Level::ERROR)
-            .collect()
-    }
-
-    /// The audit lines this thread has written so far.
-    fn audits() -> Vec<Line> {
-        Self::all()
-            .into_iter()
-            .filter(|line| line.target == AUDIT)
-            .collect()
-    }
-}
-
-impl tracing::Subscriber for Log {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Text(Mutex<String>);
-        impl tracing::field::Visit for Text {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                let mut text = self.0.lock().unwrap();
-                text.push_str(&format!("{}={:?} ", field.name(), value));
-            }
-        }
-        let metadata = event.metadata();
-        if *metadata.level() == tracing::Level::ERROR || metadata.target() == AUDIT {
-            let mut text = Text(Mutex::new(String::new()));
-            event.record(&mut text);
-            let text = text.0.into_inner().unwrap();
-            LINES.with(|lines| {
-                lines.borrow_mut().push(Line {
-                    level: *metadata.level(),
-                    target: metadata.target().to_string(),
-                    text,
-                })
-            });
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }

@@ -112,7 +112,7 @@ FLAGS:
   --input-file=PATH
   --idempotency-key=KEY   manual key (default: new UUID)
   --retry-last            reuse last Idempotency-Key (and input, if none given) after network failure;
-                          a new key after a retryable server 500 the server stored on the old key
+                          with --idempotency-key, the last input under that key instead
   --no-cache              re-fetch schema
   --json                  print D-018 envelope (stdout always envelope; flag kept for agents)
   --human                 short ok/fail summary on stderr (stdout stays the envelope)
