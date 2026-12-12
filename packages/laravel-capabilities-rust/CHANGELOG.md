@@ -21,7 +21,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   Surfaces are listed in the order `web, http, cli, artisan`.
 - **`DomainError::internal(message)`**: `internal`, HTTP 500, retryable, for an infrastructure
   failure in `run`. The caller gets a generic message; the detail is logged at error level with
-  the capability's name. The outcome is stored on the claimed idempotency key and replayed.
+  the capability's name, and its violations are dropped. The outcome is stored on the claimed
+  idempotency key and replayed, so `retryable` means a new request with a fresh key may succeed.
 
 ### Changed
 
@@ -32,7 +33,11 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   A set value can only narrow that set; an unknown name still fails boot.
 - The boot error for an unknown surface lists the known surfaces: `unknown surface "ftp" in
   config; known surfaces are web, http, cli and artisan`.
-- `capabilities:list` shows `web` among a capability's effective surfaces.
+- `capabilities:list` shows `web` among a capability's effective surfaces, and so does the
+  `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`),
+  first, although no token can call `web`. Treat that array as an open set of names. The
+  reference registry of `contract/wire/v1` enables only `http` and `cli`, so its cases do not
+  change.
 
 ## [0.13.1] - 2026-12-11
 

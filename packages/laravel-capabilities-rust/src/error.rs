@@ -72,7 +72,9 @@ impl ErrorCode {
         self.row().2
     }
 
-    /// Whether a client may retry the same request.
+    /// Whether a new request may succeed where this one failed. A retry under the same
+    /// idempotency key replays the stored outcome and does not run the capability again, so a
+    /// retry needs a fresh key.
     pub const fn retryable(self) -> bool {
         self.row().3
     }
@@ -192,7 +194,8 @@ pub(crate) fn internal_failure(capability: Option<&str>, details: impl fmt::Disp
 
 impl From<DomainError> for Failure {
     /// Copies the code, status, message and violations. An `internal` error is the exception: its
-    /// message is logged at error level and the failure carries the generic message instead.
+    /// message is logged at error level, and the failure carries the generic message and no
+    /// violations, because they may repeat the detail.
     fn from(error: DomainError) -> Self {
         if error.code == ErrorCode::Internal {
             return internal_failure(None, error.message);
@@ -246,8 +249,8 @@ impl DomainError {
 
     /// `internal`, 500 and retryable: an infrastructure failure, such as a database that does
     /// not answer. The message is logged at error level; the caller sees only "The request could
-    /// not be completed. Retry later." The outcome is stored on the idempotency key and replayed
-    /// like any other.
+    /// not be completed. Retry later." Violations added to it are dropped too. The outcome is
+    /// stored on the idempotency key and replayed like any other, so a retry needs a fresh key.
     pub fn internal(message: impl Into<String>) -> Self {
         Self::with_code(ErrorCode::Internal, message)
     }

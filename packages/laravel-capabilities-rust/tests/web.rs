@@ -37,7 +37,8 @@ impl Capability<User> for WebCount {
     }
 }
 
-/// Every surface; `run` reports an infrastructure failure.
+/// Every surface; `run` reports an infrastructure failure, with a violation that repeats the
+/// detail.
 struct WebBroken(Arc<Probe>);
 
 /// The detail `WebBroken` reports, which must reach the log and never the caller.
@@ -59,7 +60,7 @@ impl Capability<User> for WebBroken {
         _input: MessageInput,
     ) -> Result<CountOutput, DomainError> {
         self.0.bump(Self::NAME);
-        Err(DomainError::internal(DETAIL))
+        Err(DomainError::internal(DETAIL).with_violations(vec![Violation::new("dsn", DETAIL)]))
     }
 }
 
@@ -197,6 +198,25 @@ async fn config_that_names_only_web_narrows_every_other_caller_out() {
             .await
             .unwrap_err();
         assert_eq!(failure.code, ErrorCode::Forbidden, "{caller}");
+        assert_eq!(
+            failure.message,
+            format!("Capability \"web-count\" is not available on the {caller} surface."),
+            "the surface refuses {caller} before authorize"
+        );
+
+        // `web-broken` allows every caller, so only the surface stops it.
+        let failure = b
+            .bus
+            .invoke_value(
+                "web-broken",
+                user(1),
+                caller,
+                json!({ "message": "x" }),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, ErrorCode::Forbidden, "{caller}");
     }
     assert_eq!(b.probe.total_runs(), 0);
 }
@@ -220,7 +240,10 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
     assert_eq!(first.http_status, 500);
     assert!(first.retryable);
     assert_eq!(first.cli_exit(), 1);
-    assert!(first.violations.is_empty());
+    assert!(
+        first.violations.is_empty(),
+        "the violations repeat the detail"
+    );
     assert_eq!(
         first.message,
         "The request could not be completed. Retry later."
@@ -264,6 +287,8 @@ fn an_internal_domain_error_keeps_its_detail_and_converts_to_a_generic_failure()
     assert_eq!(error.http_status(), 500);
     assert_eq!(error.message(), DETAIL);
     assert!(error.violations().is_empty());
+    let error = error.with_violations(vec![Violation::new("dsn", DETAIL)]);
+    assert_eq!(error.violations().len(), 1);
     assert_eq!(error.to_string(), format!("internal: {DETAIL}"));
     assert_eq!(
         error.clone().with_conflict_status().http_status(),
@@ -277,6 +302,7 @@ fn an_internal_domain_error_keeps_its_detail_and_converts_to_a_generic_failure()
     assert_eq!(failure.http_status, 500);
     assert!(failure.retryable);
     assert!(!failure.message.contains("postgres"), "{}", failure.message);
+    assert!(failure.violations.is_empty(), "the violations are dropped");
     let logged = ErrorLog::lines();
     assert_eq!(logged.len(), before + 1, "{logged:?}");
     assert!(logged.last().unwrap().text.contains(DETAIL));

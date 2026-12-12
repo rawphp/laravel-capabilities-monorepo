@@ -183,7 +183,7 @@ The caller comes from the token row (`cli` or `http`) or from server code (`Call
 | `cli` | `Caller::Cli` | A token whose row says `cli` (the Go CLI), or server code |
 | `artisan` | `Caller::Artisan` | `capabilities:run`, or server code |
 
-- `web` lets `authorize` tell a signed-in browser from a token holder, for example so that only a browser may create a token. It needs no Cargo feature and is always compiled. It is Rust-only: PHP web code calls capabilities as `http`. It adds no HTTP API routes and does not change the wire contract.
+- `web` lets `authorize` tell a signed-in browser from a token holder, for example so that only a browser may create a token. It needs no Cargo feature and is always compiled. It is Rust-only: PHP web code calls capabilities as `http`. It adds no HTTP API routes or cases, and `contract/wire/v1` is unchanged. A capability's effective surfaces include `web` wherever it is on, so the `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`) lists `web` first, as `capabilities:list` does, although no token can call it. Treat that array as an open set of names.
 - `Caller` is `#[non_exhaustive]`, because later releases add surfaces. A `match` on it outside this crate needs a wildcard arm.
 
 ## Errors from `run`
@@ -197,7 +197,7 @@ The caller comes from the token row (`cli` or `http`) or from server code (`Call
 | `DomainError::conflict(message)` | `conflict` | 409 | The resource's state does not allow the operation |
 | `DomainError::internal(message)` | `internal` | 500, `retryable: true` | An infrastructure failure, such as a database error |
 
-The message of the first three reaches the caller. The message of `internal` never does: the caller gets a generic message, and the detail is logged at error level with the capability's name. Like every outcome of `run`, an `internal` failure is stored on the claimed idempotency key and replayed, so that key never runs `run` again. `retryable` means a new request with a fresh key may succeed.
+The message of the first three reaches the caller. The message of `internal` never does: the caller gets a generic message, and the detail is logged at error level with the capability's name. Like every outcome of `run`, an `internal` failure is stored on the claimed idempotency key and replayed, so that key does not run `run` again while its row is kept. `retryable` means a new request with a fresh key may succeed. Violations added to an `internal` error are dropped with its message.
 
 ## Development
 

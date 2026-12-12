@@ -31,7 +31,7 @@ impl Surfaces {
 
     /// Every surface this crate compiles.
     pub const fn all() -> Self {
-        Surfaces(1 | 2 | 4 | 8)
+        Surfaces(Surfaces::WEB.0 | Surfaces::HTTP.0 | Surfaces::CLI.0 | Surfaces::ARTISAN.0)
     }
 
     /// No surface.

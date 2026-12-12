@@ -7,9 +7,13 @@ use std::time::{Duration, SystemTime};
 
 use std::sync::Arc;
 
-use common::{Harness, User, harness, user};
+use common::{
+    CountOutput, Harness, NameInput, Probe, User, harness, harness_with, reference_builder, user,
+};
+use laravel_capabilities::prelude::*;
 use laravel_capabilities::{
-    API_VERSION, Api, ApiRequest, ApiResponse, BoxFuture, ResolvedToken, StoreError, TokenResolver,
+    API_VERSION, Api, ApiRequest, ApiResponse, BoxFuture, RegistryConfig, ResolvedToken,
+    StoreError, TokenResolver,
 };
 use serde_json::{Value, json};
 
@@ -132,6 +136,8 @@ async fn every_bad_credential_is_unauthenticated() {
     h.tokens.revoke(&revoked);
     let artisan = h.token(1, "artisan");
     let admin = h.token(1, "admin");
+    // A token row cannot name `web`: only server code passes `Caller::Web`.
+    let web = h.token(1, "web");
     let valid = h.token(1, "cli");
 
     let requests = [
@@ -145,6 +151,7 @@ async fn every_bad_credential_is_unauthenticated() {
         ApiRequest::new("GET", "/capabilities").with_bearer(&revoked),
         ApiRequest::new("GET", "/capabilities").with_bearer(&artisan),
         ApiRequest::new("GET", "/capabilities").with_bearer(&admin),
+        ApiRequest::new("GET", "/capabilities").with_bearer(&web),
         ApiRequest::new("GET", "/capabilities/nope"),
         ApiRequest::new("PUT", "/capabilities/ref-echo"),
     ];
@@ -235,6 +242,63 @@ async fn list_rows_carry_the_catalog_fields_and_effective_surfaces() {
     assert_eq!(rows[2]["readOnly"], false);
     assert_eq!(rows[2]["idempotent"], false);
     assert_eq!(response.body["meta"]["caller"], "http");
+}
+
+/// A capability on the default surfaces, every one the crate compiles.
+struct Everywhere;
+
+impl Capability<User> for Everywhere {
+    const NAME: &'static str = "everywhere";
+    const DESCRIPTION: &'static str = "Every surface.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
+#[tokio::test]
+async fn on_the_default_config_list_and_describe_show_web_first_among_the_effective_surfaces() {
+    let probe = Arc::new(Probe::default());
+    let h = harness_with(
+        reference_builder(&probe).add(Everywhere),
+        &RegistryConfig::default(),
+        probe,
+    );
+    let token = h.token(1, "http");
+
+    let list = get(&h, "/capabilities", &token).await;
+    assert_eq!(list.status, 200);
+    let rows = list.body["data"]["capabilities"].as_array().unwrap();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .clone()
+    };
+    assert_eq!(
+        row("everywhere")["surfaces"],
+        json!(["web", "http", "cli", "artisan"]),
+        "a capability on every surface lists web, which no token can use"
+    );
+    assert_eq!(row("ref-echo")["surfaces"], json!(["http", "cli"]));
+    assert_eq!(row("ref-http-only")["surfaces"], json!(["http"]));
+
+    let describe = get(&h, "/capabilities/everywhere", &token).await;
+    assert_eq!(describe.status, 200);
+    assert_eq!(
+        describe.body["data"]["surfaces"],
+        json!(["web", "http", "cli", "artisan"])
+    );
 }
 
 #[tokio::test]
