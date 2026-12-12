@@ -234,7 +234,7 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
         )
     };
 
-    let before = ErrorLog::lines().len();
+    let before = Log::errors().len();
     let first = call().await.unwrap_err();
     assert_eq!(first.code, ErrorCode::Internal);
     assert_eq!(first.http_status, 500);
@@ -252,7 +252,7 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
         !first.message.contains("postgres"),
         "the detail stays in the log"
     );
-    let logged = ErrorLog::lines();
+    let logged = Log::errors();
     assert_eq!(logged.len(), before + 1, "one error line: {logged:?}");
     let line = logged.last().unwrap();
     assert_eq!(line.level, tracing::Level::ERROR);
@@ -296,21 +296,21 @@ fn an_internal_domain_error_keeps_its_detail_and_converts_to_a_generic_failure()
         "only domain_error takes 409"
     );
 
-    let before = ErrorLog::lines().len();
+    let before = Log::errors().len();
     let failure = Failure::from(error);
     assert_eq!(failure.code, ErrorCode::Internal);
     assert_eq!(failure.http_status, 500);
     assert!(failure.retryable);
     assert!(!failure.message.contains("postgres"), "{}", failure.message);
     assert!(failure.violations.is_empty(), "the violations are dropped");
-    let logged = ErrorLog::lines();
+    let logged = Log::errors();
     assert_eq!(logged.len(), before + 1, "{logged:?}");
     assert!(logged.last().unwrap().text.contains(DETAIL));
 }
 
 #[test]
 fn other_domain_errors_keep_their_message_and_log_nothing() {
-    let before = ErrorLog::lines().len();
+    let before = Log::errors().len();
     for error in [
         DomainError::new("no"),
         DomainError::not_found("no"),
@@ -320,34 +320,104 @@ fn other_domain_errors_keep_their_message_and_log_nothing() {
         assert_eq!(failure.message, "no");
         assert!(!failure.retryable);
     }
-    assert_eq!(ErrorLog::lines().len(), before);
+    assert_eq!(Log::errors().len(), before);
+}
+
+#[tokio::test]
+async fn the_audit_line_names_the_caller_that_invoked() {
+    let b = bus(None);
+    let before = Log::audits().len();
+    let input = json!({ "name": "audit-secret" });
+    b.bus
+        .invoke_value("web-count", user(1), Caller::Web, input.clone(), Some("a1"))
+        .await
+        .unwrap();
+    let denied = b
+        .bus
+        .invoke_value(
+            "ref-http-only",
+            user(1),
+            Caller::Web,
+            input.clone(),
+            Some("a2"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    b.bus
+        .invoke_value("web-count", user(1), Caller::Http, input, Some("a3"))
+        .await
+        .unwrap_err();
+    let audits = Log::audits();
+    let lines: Vec<&str> = audits[before..]
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let expected = [
+        ("web-count", "web", "success"),
+        ("ref-http-only", "web", "forbidden"),
+        ("web-count", "http", "forbidden"),
+    ];
+    for (line, (capability, caller, result)) in lines.iter().zip(expected) {
+        assert!(
+            line.contains(&format!("capability=\"{capability}\" ")),
+            "{line}"
+        );
+        assert!(line.contains(&format!("caller=\"{caller}\" ")), "{line}");
+        assert!(line.contains(&format!("result=\"{result}\" ")), "{line}");
+        assert!(
+            !line.contains("audit-secret"),
+            "the audit line carries no input: {line}"
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Line {
     level: tracing::Level,
+    target: String,
     text: String,
 }
 
 thread_local! {
-    static ERRORS: std::cell::RefCell<Vec<Line>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LINES: std::cell::RefCell<Vec<Line>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Records every error-level event, per thread, with its fields as text. It is the global
-/// subscriber: a scoped one misses events whenever another test thread registers the callsite
-/// first, because `tracing` then caches it as disabled.
-struct ErrorLog;
+/// The audit target the bus writes one line to per audited invocation.
+const AUDIT: &str = "capabilities::audit";
 
-impl ErrorLog {
-    /// Install the recorder once and return the error lines this thread has written so far.
-    fn lines() -> Vec<Line> {
+/// Records every error-level event and every audit line, per thread, with its fields as text.
+/// It is the global subscriber: a scoped one misses events whenever another test thread
+/// registers the callsite first, because `tracing` then caches it as disabled.
+struct Log;
+
+impl Log {
+    /// Install the recorder once and return the lines this thread has written so far.
+    fn all() -> Vec<Line> {
         static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| tracing::subscriber::set_global_default(ErrorLog).unwrap());
-        ERRORS.with(|lines| lines.borrow().clone())
+        INSTALL.call_once(|| tracing::subscriber::set_global_default(Log).unwrap());
+        LINES.with(|lines| lines.borrow().clone())
+    }
+
+    /// The error-level lines this thread has written so far.
+    fn errors() -> Vec<Line> {
+        Self::all()
+            .into_iter()
+            .filter(|line| line.level == tracing::Level::ERROR)
+            .collect()
+    }
+
+    /// The audit lines this thread has written so far.
+    fn audits() -> Vec<Line> {
+        Self::all()
+            .into_iter()
+            .filter(|line| line.target == AUDIT)
+            .collect()
     }
 }
 
-impl tracing::Subscriber for ErrorLog {
+impl tracing::Subscriber for Log {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
         true
     }
@@ -368,13 +438,15 @@ impl tracing::Subscriber for ErrorLog {
                 text.push_str(&format!("{}={:?} ", field.name(), value));
             }
         }
-        if *event.metadata().level() == tracing::Level::ERROR {
+        let metadata = event.metadata();
+        if *metadata.level() == tracing::Level::ERROR || metadata.target() == AUDIT {
             let mut text = Text(Mutex::new(String::new()));
             event.record(&mut text);
             let text = text.0.into_inner().unwrap();
-            ERRORS.with(|lines| {
+            LINES.with(|lines| {
                 lines.borrow_mut().push(Line {
-                    level: *event.metadata().level(),
+                    level: *metadata.level(),
+                    target: metadata.target().to_string(),
                     text,
                 })
             });

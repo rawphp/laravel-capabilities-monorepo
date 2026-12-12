@@ -72,9 +72,9 @@ impl ErrorCode {
         self.row().2
     }
 
-    /// Whether a new request may succeed where this one failed. A retry under the same
-    /// idempotency key replays the stored outcome and does not run the capability again, so a
-    /// retry needs a fresh key.
+    /// Whether a new request may succeed where this one failed. When the failure is an outcome
+    /// of `run` stored on an idempotency key, a retry under that key replays it and does not run
+    /// the capability again, so that retry needs a fresh key.
     pub const fn retryable(self) -> bool {
         self.row().3
     }
