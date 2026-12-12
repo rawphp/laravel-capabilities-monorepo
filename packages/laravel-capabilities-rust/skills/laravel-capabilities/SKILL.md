@@ -65,7 +65,7 @@ impl Capability<User> for CreateInvoice {
 - `NAME` matches `[a-z0-9][a-z0-9-]*`. `health`, `auth` and `approvals` are reserved. Boot fails on a duplicate or bad name.
 - `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`). The app's `CAPABILITIES_SURFACES` can only narrow it.
 - `mutates()` defaults to `true`. Return `false` from a read-only capability; it then takes no idempotency key.
-- `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict` for a domain refusal, and `DomainError::internal` (500, retryable) for an infrastructure failure such as a database error. Map such a failure to `internal`, never to `DomainError::new`. Its message goes only to the log; the caller gets a generic one. The outcome is stored on the idempotency key, so a retry needs a fresh key. Any other failure is the pipeline's job, not `run`'s.
+- `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict` for a domain refusal, and `DomainError::internal` (500, retryable) for an infrastructure failure such as a database error. Map such a failure to `internal`, never to `DomainError::new`. Its message goes only to the log; the caller gets a generic one. The outcome is stored on the idempotency key, so a retry needs a fresh key, and a keyed caller's message says so. Any other failure is the pipeline's job, not `run`'s.
 
 ## Invoking from a handler
 

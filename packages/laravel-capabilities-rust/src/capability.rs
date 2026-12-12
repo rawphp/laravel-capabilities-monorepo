@@ -169,13 +169,11 @@ impl<U: Actor, C: Capability<U>> ErasedCapability<U> for Typed<C> {
             let input = input
                 .downcast::<C::Input>()
                 .map_err(|_| internal("prepared input of another capability"))?;
-            let output = self.0.run(cx, *input).await.map_err(|error| {
-                if error.code() == ErrorCode::Internal {
-                    internal_failure(Some(C::NAME), error.message())
-                } else {
-                    Failure::from(error)
-                }
-            })?;
+            let output = self
+                .0
+                .run(cx, *input)
+                .await
+                .map_err(|error| Failure::from_domain(error, Some(C::NAME)))?;
             serde_json::to_value(output).map_err(internal)
         })
     }

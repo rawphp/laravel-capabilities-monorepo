@@ -91,6 +91,13 @@ fn bus(surfaces: Option<&[&str]>) -> Bus {
     }
 }
 
+/// The message an unkeyed `internal` failure carries.
+const GENERIC_INTERNAL: &str = "The request could not be completed. Retry later.";
+
+/// The message an `internal` failure stored on an idempotency key carries: that key replays it.
+const STORED_INTERNAL: &str =
+    "The request could not be completed. Retry with a new idempotency key.";
+
 fn identity(capability: &str, key: &str) -> IdempotencyIdentity {
     IdempotencyIdentity::new("user", "1", capability, key)
 }
@@ -245,8 +252,8 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
         "the violations repeat the detail"
     );
     assert_eq!(
-        first.message,
-        "The request could not be completed. Retry later."
+        first.message, STORED_INTERNAL,
+        "the stored outcome replays, so the message asks for a new key"
     );
     assert!(
         !first.message.contains("postgres"),
@@ -280,6 +287,33 @@ async fn an_internal_error_from_run_is_a_generic_retryable_500_logged_stored_and
     assert_eq!(b.probe.runs("web-broken"), 1);
 }
 
+#[tokio::test]
+async fn an_unkeyed_internal_error_is_not_stored_and_says_retry_later() {
+    let b = bus(None);
+    for _ in 0..2 {
+        let failure = b
+            .bus
+            .invoke_value(
+                "web-broken",
+                user(1),
+                Caller::Web,
+                json!({ "message": "x" }),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, ErrorCode::Internal);
+        assert!(failure.retryable);
+        assert_eq!(
+            failure.message, GENERIC_INTERNAL,
+            "nothing is stored to replay"
+        );
+        assert!(failure.violations.is_empty());
+    }
+    assert!(b.store.is_empty(), "an unkeyed invoke stores nothing");
+    assert_eq!(b.probe.runs("web-broken"), 2, "each unkeyed call runs");
+}
+
 #[test]
 fn an_internal_domain_error_keeps_its_detail_and_converts_to_a_generic_failure() {
     let error = DomainError::internal(DETAIL);
@@ -301,7 +335,7 @@ fn an_internal_domain_error_keeps_its_detail_and_converts_to_a_generic_failure()
     assert_eq!(failure.code, ErrorCode::Internal);
     assert_eq!(failure.http_status, 500);
     assert!(failure.retryable);
-    assert!(!failure.message.contains("postgres"), "{}", failure.message);
+    assert_eq!(failure.message, GENERIC_INTERNAL);
     assert!(failure.violations.is_empty(), "the violations are dropped");
     let logged = Log::errors();
     assert_eq!(logged.len(), before + 1, "{logged:?}");

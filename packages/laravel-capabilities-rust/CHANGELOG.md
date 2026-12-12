@@ -23,6 +23,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   failure in `run`. The caller gets a generic message; the detail is logged at error level with
   the capability's name, and its violations are dropped. The outcome is stored on the claimed
   idempotency key and replayed, so `retryable` means a new request with a fresh key may succeed.
+  A keyed caller gets "The request could not be completed. Retry with a new idempotency key."
+  An unkeyed caller, whose outcome is not stored, gets "… Retry later."
 
 ### Changed
 

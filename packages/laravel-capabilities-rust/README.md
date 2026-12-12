@@ -197,7 +197,7 @@ The caller comes from the token row (`cli` or `http`) or from server code (`Call
 | `DomainError::conflict(message)` | `conflict` | 409 | The resource's state does not allow the operation |
 | `DomainError::internal(message)` | `internal` | 500, `retryable: true` | An infrastructure failure, such as a database error |
 
-The message of the first three reaches the caller. The message of `internal` never does: the caller gets a generic message, and the detail is logged at error level with the capability's name. Like every outcome of `run`, an `internal` failure is stored on the claimed idempotency key and replayed, so that key does not run `run` again while its row is kept. `retryable` means a new request with a fresh key may succeed. Violations added to an `internal` error are dropped with its message.
+The message of the first three reaches the caller. The message of `internal` never does: the caller gets a generic message, and the detail is logged at error level with the capability's name. Like every outcome of `run`, an `internal` failure is stored on the claimed idempotency key and replayed, so that key does not run `run` again while its row is kept. `retryable` means a new request with a fresh key may succeed. So a keyed call gets "The request could not be completed. Retry with a new idempotency key.", and its replays get the same. An unkeyed call stores nothing and gets "The request could not be completed. Retry later." Violations added to an `internal` error are dropped with its message.
 
 ## Development
 
