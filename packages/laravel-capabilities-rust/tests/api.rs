@@ -285,9 +285,14 @@ async fn on_the_default_config_list_and_describe_show_web_first_among_the_effect
             .unwrap_or_else(|| panic!("{name} is listed"))
             .clone()
     };
+    let every = if cfg!(feature = "mcp") {
+        json!(["web", "http", "cli", "artisan", "mcp"])
+    } else {
+        json!(["web", "http", "cli", "artisan"])
+    };
     assert_eq!(
         row("everywhere")["surfaces"],
-        json!(["web", "http", "cli", "artisan"]),
+        every,
         "a capability on every surface lists web, which no token can use"
     );
     assert_eq!(row("ref-echo")["surfaces"], json!(["http", "cli"]));
@@ -295,10 +300,7 @@ async fn on_the_default_config_list_and_describe_show_web_first_among_the_effect
 
     let describe = get(&h, "/capabilities/everywhere", &token).await;
     assert_eq!(describe.status, 200);
-    assert_eq!(
-        describe.body["data"]["surfaces"],
-        json!(["web", "http", "cli", "artisan"])
-    );
+    assert_eq!(describe.body["data"]["surfaces"], every);
 }
 
 #[tokio::test]

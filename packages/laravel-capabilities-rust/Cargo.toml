@@ -38,3 +38,5 @@ trybuild = "1"
 mysql = ["laravel-rust/database-mysql"]
 postgres = ["laravel-rust/database-postgres"]
 sqlite = ["laravel-rust/database-sqlite"]
+# The MCP server at `POST {prefix}/mcp`, the `mcp` surface and the `mcp` token caller.
+mcp = []

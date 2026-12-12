@@ -32,7 +32,9 @@ fn config(surfaces: &[&str]) -> CapabilitiesConfig {
 fn the_config_defaults_match_the_spec() {
     let config = CapabilitiesConfig::from_env(&env(&[]));
     assert_eq!(config.prefix, "capabilities");
-    assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+    if !cfg!(feature = "mcp") {
+        assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+    }
     assert_eq!(
         config.surfaces,
         laravel_capabilities::Surfaces::all().names(),
@@ -56,7 +58,7 @@ fn a_blank_surfaces_env_is_the_default_and_artisan_alone_serves_no_routes() {
         let config = CapabilitiesConfig::from_env(&env(&[("CAPABILITIES_SURFACES", blank)]));
         assert_eq!(
             config.surfaces,
-            ["web", "http", "cli", "artisan"],
+            laravel_capabilities::Surfaces::all().names(),
             "{blank:?}"
         );
     }

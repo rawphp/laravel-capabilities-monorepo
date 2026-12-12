@@ -47,6 +47,7 @@ named!(Spaced, "create invoice");
 named!(Health, "health");
 named!(Auth, "auth");
 named!(Approvals, "approvals");
+named!(McpRoute, "mcp");
 named!(Digits, "9-lives");
 named!(Everywhere, "everywhere");
 
@@ -126,6 +127,8 @@ fn a_reserved_name_fails_boot() {
         ("health", RegistryBuilder::new().add(Health)),
         ("auth", RegistryBuilder::new().add(Auth)),
         ("approvals", RegistryBuilder::new().add(Approvals)),
+        // Reserved whether or not the `mcp` feature is on, so turning it on never breaks boot.
+        ("mcp", RegistryBuilder::new().add(McpRoute)),
     ];
     for (name, builder) in builders {
         let error = builder.build(&RegistryConfig::default()).err().unwrap();
@@ -134,6 +137,7 @@ fn a_reserved_name_fails_boot() {
     }
 }
 
+#[cfg(not(feature = "mcp"))]
 #[test]
 fn an_unknown_surface_in_config_fails_boot() {
     let config = RegistryConfig {
@@ -151,7 +155,10 @@ fn an_unknown_surface_in_config_fails_boot() {
 #[test]
 fn config_defaults_to_every_surface_and_output_validation() {
     let config = RegistryConfig::default();
-    assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+    if !cfg!(feature = "mcp") {
+        assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+    }
+    assert_eq!(config.surfaces, Surfaces::all().names());
     assert!(config.validate_output);
     assert_eq!(config.idempotency_ttl_hours, 24);
 }
@@ -184,11 +191,13 @@ fn effective_surfaces_are_the_capability_surfaces_within_the_global_set() {
 #[test]
 fn surfaces_combine_and_name_themselves() {
     let all = Surfaces::all();
-    assert_eq!(
-        all,
-        Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN
-    );
-    assert_eq!(all.names(), ["web", "http", "cli", "artisan"]);
+    if !cfg!(feature = "mcp") {
+        assert_eq!(
+            all,
+            Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN
+        );
+        assert_eq!(all.names(), ["web", "http", "cli", "artisan"]);
+    }
     assert_eq!(
         (Surfaces::ARTISAN | Surfaces::WEB | Surfaces::CLI).names(),
         ["web", "cli", "artisan"],
@@ -198,10 +207,12 @@ fn surfaces_combine_and_name_themselves() {
     assert!(!Surfaces::WEB.allows(Caller::Http));
     assert!(!(Surfaces::HTTP | Surfaces::CLI).allows(Caller::Web));
     assert_eq!(Surfaces::from_names(["web"]).unwrap(), Surfaces::WEB);
-    assert_eq!(
-        Surfaces::from_names(["artisan", "cli", "http", "web"]).unwrap(),
-        Surfaces::all()
-    );
+    if !cfg!(feature = "mcp") {
+        assert_eq!(
+            Surfaces::from_names(["artisan", "cli", "http", "web"]).unwrap(),
+            Surfaces::all()
+        );
+    }
     assert_eq!(
         Surfaces::from_names(["WEB"]).unwrap_err(),
         BootError::UnknownSurface("WEB".to_string())
@@ -225,10 +236,13 @@ fn surfaces_combine_and_name_themselves() {
         Surfaces::from_names(["http", " artisan", ""]).unwrap(),
         Surfaces::HTTP | Surfaces::ARTISAN
     );
-    assert_eq!(
-        Surfaces::from_names(["mcp"]).unwrap_err(),
-        BootError::UnknownSurface("mcp".to_string())
-    );
+    if !cfg!(feature = "mcp") {
+        assert_eq!(
+            Surfaces::from_names(["mcp"]).unwrap_err(),
+            BootError::UnknownSurface("mcp".to_string()),
+            "mcp is a surface only with the feature"
+        );
+    }
 }
 
 #[test]
