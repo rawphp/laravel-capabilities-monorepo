@@ -163,6 +163,9 @@ docs/build-matrix.md # cross-compile / ldflags; CI uses GoReleaser (see Releases
 - HTTP client only (`caller: cli` is **server-derived** from credentials).
 - Local JSON Schema validation is UX; server always re-validates.
 - Every `run` sends `Idempotency-Key` (UUID unless `--idempotency-key` / `--retry-last`).
+  `--retry-last` reuses the last key after a network failure. After the server answered 500
+  with a retryable `internal` error, it sends a new key instead, because the server stored
+  that failure on the old key and replays it.
 - Single static binary — no Node/PHP required on the user machine.
 - No multi-language CLI matrix in v0.2 (Go only).
 
