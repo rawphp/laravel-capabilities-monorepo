@@ -184,7 +184,14 @@ pub(crate) struct TokenCommand {
     /// A name for the token, such as the machine it is for.
     #[arg(long, required_unless_present = "revoke")]
     name: Option<String>,
-    /// The caller the token authenticates: cli or http.
+    #[cfg_attr(
+        feature = "mcp",
+        doc = "The caller the token authenticates: cli, http or mcp."
+    )]
+    #[cfg_attr(
+        not(feature = "mcp"),
+        doc = "The caller the token authenticates: cli or http."
+    )]
     #[arg(long, default_value = "cli")]
     caller: String,
     /// When the token expires, such as 90d or 12h. Without it the token never expires.

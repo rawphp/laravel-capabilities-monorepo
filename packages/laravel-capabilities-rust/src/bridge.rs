@@ -163,7 +163,7 @@ fn looks_like_json(request: &Request, bytes: &[u8]) -> bool {
 /// Whether the framework reads the body as JSON: an `application/json` or `+json` media type.
 /// Only such a body fails to load as JSON that does not parse; any other `400` is the
 /// framework's own answer.
-fn read_as_json(request: &Request) -> bool {
+pub(crate) fn read_as_json(request: &Request) -> bool {
     let content_type = content_type(request);
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     media_type == "application/json" || media_type.ends_with("+json")

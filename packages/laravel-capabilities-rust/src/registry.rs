@@ -11,8 +11,9 @@ use crate::error::{BootError, Violation};
 use crate::schema;
 use crate::surface::Surfaces;
 
-/// Names the capability API routes use, so no capability may take them.
-const RESERVED: [&str; 3] = ["health", "auth", "approvals"];
+/// Names the capability API routes use, so no capability may take them. `mcp` is reserved in
+/// every build, so a capability name never depends on a feature.
+const RESERVED: [&str; 4] = ["health", "auth", "approvals", "mcp"];
 
 /// What the registry boots with.
 #[derive(Debug, Clone, PartialEq, Eq)]

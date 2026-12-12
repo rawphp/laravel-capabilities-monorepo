@@ -464,6 +464,8 @@ async fn tools_list_names_only_mcp_capabilities_and_offers_a_key_to_mutating_one
 #[tokio::test]
 async fn tools_call_runs_the_pipeline_as_mcp_and_answers_text_and_structured_content() {
     let (app, probe, tokens) = app(&[]);
+    // Installs the recorder before the call, so the call's audit line is kept.
+    let before = Log::audits().len();
     let answer = call(&app, &tokens.mcp, "mcp-echo", json!({ "message": "hello" })).await;
     assert_eq!(answer["structuredContent"], json!({ "message": "hello" }));
     assert_eq!(answer["content"][0]["type"], "text");
@@ -472,7 +474,9 @@ async fn tools_call_runs_the_pipeline_as_mcp_and_answers_text_and_structured_con
     assert!(answer.get("isError").is_none() || answer["isError"] == false);
     assert_eq!(probe.runs("mcp-echo"), 1);
 
-    let audit = Log::audits().pop().expect("an audit line");
+    let audits = Log::audits();
+    assert_eq!(audits.len(), before + 1);
+    let audit = audits.last().expect("an audit line");
     assert_eq!(audit.str_field("caller"), Some("mcp"));
 }
 

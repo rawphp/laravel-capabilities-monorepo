@@ -126,7 +126,8 @@ impl<U: Actor> Api<U> {
     }
 
     /// The bearer token's user and caller, or the answer to a request that does not reach a
-    /// route: a path outside the prefix, an auth stub, or a missing or bad token. Resolves the
+    /// route: a path outside the prefix, an auth stub, or a missing or bad token (an `mcp` token
+    /// included). Resolves the
     /// token once; [`answer`](Self::answer) then serves the request with what it returned.
     pub(crate) async fn authorize(
         &self,
@@ -144,8 +145,8 @@ impl<U: Actor> Api<U> {
             return Err(failure(not_found(AUTH_STUB_MESSAGE), &meta));
         }
         match self.authenticate(request).await {
-            Ok(Some(found)) => Ok(found),
-            Ok(None) => Err(failure(
+            Ok(Some(found)) if works_here(found.1) => Ok(found),
+            Ok(_) => Err(failure(
                 Failure::new(ErrorCode::Unauthenticated, "Authentication required."),
                 &meta,
             )),
@@ -262,6 +263,17 @@ impl<U: Actor> Api<U> {
         }
         self.tokens.resolve(token).await.map_err(internal)
     }
+}
+
+/// Whether a token whose row names `caller` works on this API. An `mcp` token works only at
+/// the MCP server, so here it is answered as an unknown token.
+fn works_here(caller: Caller) -> bool {
+    #[cfg(feature = "mcp")]
+    if caller == Caller::Mcp {
+        return false;
+    }
+    let _ = caller;
+    true
 }
 
 fn segments(path: &str) -> Vec<String> {

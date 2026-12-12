@@ -22,6 +22,8 @@ mod idempotency;
 mod in_memory;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 mod laravel_db;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod provider;
 mod registry;
 mod schema;

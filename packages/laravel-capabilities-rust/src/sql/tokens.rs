@@ -26,7 +26,8 @@ const REVOKE: &str = "DELETE FROM capability_tokens WHERE id = ?";
 use super::tables::{NAME_WIDTH, USER_ID_WIDTH};
 
 /// Resolves bearer tokens against `capability_tokens`. `Ok(None)` for an unknown token, a row
-/// whose `expires_at` has passed, a caller other than `cli` or `http`, or a user the
+/// whose `expires_at` has passed, a caller other than `cli` or `http` (or `mcp` with the `mcp`
+/// feature), or a user the
 /// [`UserLoader`] cannot find.
 pub struct SqlTokenResolver<U> {
     db: Arc<dyn Db>,
@@ -111,7 +112,11 @@ impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TokenError::InvalidCaller(caller) => {
-                write!(f, "A token's caller must be cli or http, not \"{caller}\".")
+                write!(
+                    f,
+                    "A token's caller must be {}, not \"{caller}\".",
+                    Caller::TOKEN_CALLERS
+                )
             }
             TokenError::InvalidExpiry(expiry) => write!(
                 f,
@@ -195,7 +200,7 @@ impl<U> SqlTokens<U> {
     }
 
     /// Issue a token for user `user_id`, named `name`, whose row names `caller` (`cli` or
-    /// `http`), expiring after `expires` (`90d`, `12h`) or never. Nothing is written unless
+    /// `http`, or `mcp` with the `mcp` feature), expiring after `expires` (`90d`, `12h`) or never. Nothing is written unless
     /// every argument is valid and the user exists.
     pub async fn issue(
         &self,

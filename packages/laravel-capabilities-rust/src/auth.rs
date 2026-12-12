@@ -17,7 +17,9 @@ use crate::surface::Caller;
 pub type ResolvedToken<U> = (Arc<U>, Caller);
 
 /// Turns a bearer token into the user it belongs to and the caller its row names. `Ok(None)`
-/// is an unknown, revoked or expired token, or a row whose caller is not `cli` or `http`.
+/// is an unknown, revoked or expired token, or a row whose caller is not `cli` or `http` (or
+/// `mcp` with the `mcp` feature). Which transport a resolved caller may use is the caller's
+/// check: the HTTP API refuses an `mcp` token and the MCP server anything else.
 ///
 /// `resolve` must be a read with no side effects. Every request resolves its token once; the HTTP
 /// invoke route does so before it reads the body.
