@@ -5850,7 +5850,7 @@ RS-014 has no test row: it is a manual check, in which the Go CLI's `auth login 
 
 ### `tests/compile_fail.rs` (1)
 
-- [x] rust: a_capability_without_authorize_does_not_compile [RS-004]
+- [x] rust: contracts_that_must_not_compile [RS-004]
 
 ### `tests/boot.rs` (8)
 
