@@ -127,8 +127,8 @@ impl<U: Actor> Api<U> {
 
     /// The bearer token's user and caller, or the answer to a request that does not reach a
     /// route: a path outside the prefix, an auth stub, or a missing or bad token (an `mcp` token
-    /// included). Resolves the
-    /// token once; [`answer`](Self::answer) then serves the request with what it returned.
+    /// included). Resolves the token once; [`answer`](Self::answer) then serves the request with
+    /// what it returned.
     pub(crate) async fn authorize(
         &self,
         request: &ApiRequest,
