@@ -160,6 +160,9 @@ capabilities catalog --json
 - Local JSON Schema validation is UX (type, required, structure, and portable
   string formats); **server is law** and always re-validates (D-004).
 - Every `run` sends `Idempotency-Key` (UUID unless `--idempotency-key` / `--retry-last`).
+  `--retry-last` reuses the last key after a network failure. After the server answered 500
+  with a retryable `internal` error, it sends a new key instead, because the server stored
+  that failure on the old key and replays it.
 - Binary name is `capabilities` — not Artisan.
 - No multi-language CLI matrix in v0.2 (Go only).
 

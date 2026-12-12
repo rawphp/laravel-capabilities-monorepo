@@ -11,6 +11,36 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+### Added
+
+- **`web` surface and `Caller::Web`** (`Surfaces::WEB`, wire name `web`). Only server code
+  passes it, from an app's session-authenticated web handler, so `authorize` can tell a
+  signed-in browser from a token holder. No token row can say `web`:
+  `Caller::from_token_value("web")` is `None` and `capabilities:token --caller=web` is refused.
+  It needs no Cargo feature, adds no HTTP API routes and leaves `contract/wire/v1` unchanged.
+  Surfaces are listed in the order `web, http, cli, artisan`.
+- **`DomainError::internal(message)`**: `internal`, HTTP 500, retryable, for an infrastructure
+  failure in `run`. The caller gets a generic message; the detail is logged at error level with
+  the capability's name, and its violations are dropped. The outcome is stored on the claimed
+  idempotency key and replayed, so `retryable` means a new request with a fresh key may succeed.
+  A keyed caller gets "The request could not be completed. Retry with a new idempotency key."
+  An unkeyed caller, whose outcome is not stored, gets "… Retry later."
+
+### Changed
+
+- **Breaking:** `Caller` is `#[non_exhaustive]`. A `match` on it outside the crate needs a
+  wildcard arm.
+- **Breaking:** the default of `CAPABILITIES_SURFACES` and `RegistryConfig::surfaces` is every
+  surface the crate compiles (`web,http,cli,artisan`), so `web` is on unless the env narrows it.
+  A set value can only narrow that set; an unknown name still fails boot.
+- The boot error for an unknown surface lists the known surfaces: `unknown surface "ftp" in
+  config; known surfaces are web, http, cli and artisan`.
+- `capabilities:list` shows `web` among a capability's effective surfaces, and so does the
+  `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`),
+  first, although no token can call `web`. Treat that array as an open set of names. The
+  reference registry of `contract/wire/v1` enables only `http` and `cli`, so its cases do not
+  change.
+
 ## [0.13.1] - 2026-12-11
 
 ### Changed

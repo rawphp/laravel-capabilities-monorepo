@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::error::{DomainError, ErrorCode, Failure, Violation};
+use crate::error::{DomainError, ErrorCode, Failure, Violation, internal_failure};
 use crate::schema;
 use crate::surface::{Caller, Surfaces};
 
@@ -169,7 +169,11 @@ impl<U: Actor, C: Capability<U>> ErasedCapability<U> for Typed<C> {
             let input = input
                 .downcast::<C::Input>()
                 .map_err(|_| internal("prepared input of another capability"))?;
-            let output = self.0.run(cx, *input).await.map_err(Failure::from)?;
+            let output = self
+                .0
+                .run(cx, *input)
+                .await
+                .map_err(|error| Failure::from_domain(error, Some(C::NAME)))?;
             serde_json::to_value(output).map_err(internal)
         })
     }
@@ -177,9 +181,5 @@ impl<U: Actor, C: Capability<U>> ErasedCapability<U> for Typed<C> {
 
 /// An internal failure whose details stay in the log.
 pub(crate) fn internal(details: impl std::fmt::Display) -> Failure {
-    tracing::error!(target: "capabilities", error = %details, "capability invocation failed");
-    Failure::new(
-        ErrorCode::Internal,
-        "The request could not be completed. Retry later.",
-    )
+    internal_failure(None, details)
 }

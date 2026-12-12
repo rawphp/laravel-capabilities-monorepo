@@ -7,11 +7,14 @@ use serde::Serialize;
 
 use crate::error::BootError;
 
-/// A set of v1 surfaces: `http`, `cli` and `artisan`.
+/// A set of surfaces: `web`, `http`, `cli` and `artisan`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Surfaces(u8);
 
 impl Surfaces {
+    /// The `web` surface: a session-authenticated handler in the app's own web routes. Only
+    /// server code passes [`Caller::Web`]; no token resolves to it.
+    pub const WEB: Surfaces = Surfaces(8);
     /// The `http` surface: a token whose row says `http`.
     pub const HTTP: Surfaces = Surfaces(1);
     /// The `cli` surface: a token whose row says `cli`.
@@ -19,15 +22,16 @@ impl Surfaces {
     /// The `artisan` surface: the in-server console command.
     pub const ARTISAN: Surfaces = Surfaces(4);
 
-    const NAMED: [(Surfaces, &'static str); 3] = [
+    const NAMED: [(Surfaces, &'static str); 4] = [
+        (Surfaces::WEB, "web"),
         (Surfaces::HTTP, "http"),
         (Surfaces::CLI, "cli"),
         (Surfaces::ARTISAN, "artisan"),
     ];
 
-    /// Every v1 surface.
+    /// Every surface this crate compiles.
     pub const fn all() -> Self {
-        Surfaces(1 | 2 | 4)
+        Surfaces(Surfaces::WEB.0 | Surfaces::HTTP.0 | Surfaces::CLI.0 | Surfaces::ARTISAN.0)
     }
 
     /// No surface.
@@ -54,7 +58,7 @@ impl Surfaces {
         self.contains(caller.surface())
     }
 
-    /// The surface names in wire order: `http`, `cli`, `artisan`.
+    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`.
     pub fn names(self) -> Vec<&'static str> {
         Self::NAMED
             .iter()
@@ -63,8 +67,13 @@ impl Surfaces {
             .collect()
     }
 
+    /// The config names of every surface this crate compiles: the default global set.
+    pub(crate) fn all_names() -> Vec<String> {
+        Self::all().names().into_iter().map(str::to_owned).collect()
+    }
+
     /// Parse config names. Names are trimmed and empty names skipped; anything else that is not
-    /// a v1 surface fails boot.
+    /// a known surface fails boot.
     pub fn from_names<I, S>(names: I) -> Result<Self, BootError>
     where
         I: IntoIterator<Item = S>,
@@ -83,6 +92,13 @@ impl Surfaces {
         }
         Ok(set)
     }
+}
+
+/// Every surface name in wire order, as prose: `web, http, cli and artisan`.
+pub(crate) fn known_surfaces() -> String {
+    let mut names = Surfaces::all().names();
+    let last = names.pop().unwrap_or_default();
+    format!("{} and {last}", names.join(", "))
 }
 
 impl Default for Surfaces {
@@ -114,18 +130,26 @@ impl fmt::Debug for Surfaces {
 }
 
 /// Where an invocation came from. The server derives it — from the token row, or from the code
-/// that calls the bus — and never from the request.
+/// that calls the bus — and never from the request. New callers may be added, so a match outside
+/// the crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Caller {
+    /// A session-authenticated web handler. Server code passes it; no token resolves to it.
+    Web,
+    /// A token whose row says `http`.
     Http,
+    /// A token whose row says `cli`.
     Cli,
+    /// The in-server console command.
     Artisan,
 }
 
 impl Caller {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Caller::Web => "web",
             Caller::Http => "http",
             Caller::Cli => "cli",
             Caller::Artisan => "artisan",
@@ -135,14 +159,15 @@ impl Caller {
     /// The surface a call from this caller needs.
     pub const fn surface(self) -> Surfaces {
         match self {
+            Caller::Web => Surfaces::WEB,
             Caller::Http => Surfaces::HTTP,
             Caller::Cli => Surfaces::CLI,
             Caller::Artisan => Surfaces::ARTISAN,
         }
     }
 
-    /// The caller a token row names. Only `cli` and `http` come from a token; any other value
-    /// fails closed.
+    /// The caller a token row names. Only `cli` and `http` come from a token; any other value,
+    /// `web` included, fails closed.
     pub fn from_token_value(value: &str) -> Option<Caller> {
         match value {
             "cli" => Some(Caller::Cli),

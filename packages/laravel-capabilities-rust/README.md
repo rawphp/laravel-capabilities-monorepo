@@ -114,7 +114,7 @@ laravel capabilities:token 1 --name=laptop --caller=cli --expires=90d
 ```
 
 - The token is 32 bytes from the OS CSPRNG. It is printed once; only its SHA-256 hash is stored.
-- `--caller` is `cli` (the default) or `http`. Any other value is an error.
+- `--caller` is `cli` (the default) or `http`. Any other value is an error, `web` included: a browser session never comes from a token.
 - `--expires` takes days or hours (`90d`, `12h`). Without it the token never expires.
 - `laravel capabilities:token --revoke <id>` deletes the token's row.
 
@@ -146,7 +146,7 @@ Then add one line to the Skills list in your app's `AGENTS.md`:
 | Env | Default | Meaning |
 |---|---|---|
 | `CAPABILITIES_PREFIX` | `capabilities` | Route prefix inside the `api` group |
-| `CAPABILITIES_SURFACES` | `http,cli,artisan` | Globally enabled surfaces. A capability's `surfaces()` can only narrow them. With neither `http` nor `cli` set, no routes are registered |
+| `CAPABILITIES_SURFACES` | `web,http,cli,artisan` (every surface the crate compiles) | Globally enabled surfaces. Set, it can only narrow that set, and an unknown name fails boot. A capability's `surfaces()` can only narrow it further. With neither `http` nor `cli` set, no routes are registered |
 | `CAPABILITIES_VALIDATE_OUTPUT` | `true` | Validate output against its schema. A failure returns `output_invalid` |
 | `CAPABILITIES_IDEMPOTENCY_TTL_HOURS` | `24` | How long a completed idempotency row is kept |
 
@@ -174,7 +174,30 @@ WHERE status = 'processing' AND capability = 'create-invoice' AND idempotency_ke
 
 ## Caller
 
-The caller comes from the token row (`cli` or `http`) or from server code (`Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
+The caller comes from the token row (`cli` or `http`) or from server code (`Caller::Web`, `Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
+
+| Surface | Caller | Who passes it |
+|---|---|---|
+| `web` | `Caller::Web` | An app's session-authenticated web handler. No token row can say `web` |
+| `http` | `Caller::Http` | A token whose row says `http`, or server code |
+| `cli` | `Caller::Cli` | A token whose row says `cli` (the Go CLI), or server code |
+| `artisan` | `Caller::Artisan` | `capabilities:run`, or server code |
+
+- `web` lets `authorize` tell a signed-in browser from a token holder, for example so that only a browser may create a token. It needs no Cargo feature and is always compiled. It is Rust-only: PHP web code calls capabilities as `http`. It adds no HTTP API routes or cases, and `contract/wire/v1` is unchanged. A capability's effective surfaces include `web` wherever it is on, so the `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`) lists `web` first, as `capabilities:list` does, although no token can call it. Treat that array as an open set of names.
+- `Caller` is `#[non_exhaustive]`, because later releases add surfaces. A `match` on it outside this crate needs a wildcard arm.
+
+## Errors from `run`
+
+`run` returns a `DomainError`:
+
+| Constructor | Code | HTTP | Use |
+|---|---|---|---|
+| `DomainError::new(message)` | `domain_error` | 422 | A business rule refused the input |
+| `DomainError::not_found(message)` | `not_found` | 404 | A resource the input names does not exist in the actor's scope |
+| `DomainError::conflict(message)` | `conflict` | 409 | The resource's state does not allow the operation |
+| `DomainError::internal(message)` | `internal` | 500, `retryable: true` | An infrastructure failure, such as a database error |
+
+The message of the first three reaches the caller. The message of `internal` never does: the caller gets a generic message, and the detail is logged at error level with the capability's name. Like every outcome of `run`, an `internal` failure is stored on the claimed idempotency key and replayed, so that key does not run `run` again while its row is kept. `retryable` means a new request with a fresh key may succeed. So a keyed call gets "The request could not be completed. Retry with a new idempotency key.", and its replays get the same. An unkeyed call stores nothing and gets "The request could not be completed. Retry later." Violations added to an `internal` error are dropped with its message.
 
 ## Development
 

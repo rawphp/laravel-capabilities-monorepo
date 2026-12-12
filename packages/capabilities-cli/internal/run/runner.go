@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -52,6 +53,9 @@ type LastRun struct {
 	Capability     string `json:"capability"`
 	IdempotencyKey string `json:"idempotency_key"`
 	InputJSON      string `json:"input_json,omitempty"`
+	// FreshKey is set when the server answered with a retryable internal failure. The server
+	// stores that outcome on the key and replays it, so --retry-last sends a new key.
+	FreshKey bool `json:"fresh_key,omitempty"`
 }
 
 // EnsureIdempotencyKey returns manual key or a new UUID.
@@ -82,6 +86,8 @@ func Run(ctx context.Context, opts Options) *Result {
 
 	// --retry-last reuses the stored key; with no fresh input it also replays the
 	// stored body, so the server sees the same request hash and replays (no 409).
+	// After a stored retryable server failure (LastRun.FreshKey) it keeps the body
+	// but sends a new key, since the old key would only replay that failure.
 	var last *LastRun
 	if opts.RetryLast {
 		l, lerr := loadLastRun(opts)
@@ -155,10 +161,13 @@ func Run(ctx context.Context, opts Options) *Result {
 
 	// Idempotency key
 	key := opts.IdempotencyKey
-	if last != nil {
+	if last != nil && !last.FreshKey {
 		key = last.IdempotencyKey
 	}
 	key = EnsureIdempotencyKey(key)
+	if last != nil && last.FreshKey && key != last.IdempotencyKey {
+		appendStderr(res, "the last run failed with a retryable server error, which the server replays for its key; retrying with a new Idempotency-Key\n")
+	}
 	res.IdempotencyKey = key
 
 	if opts.Client == nil {
@@ -186,10 +195,10 @@ func Run(ctx context.Context, opts Options) *Result {
 		appendStderr(res, err.Error())
 		res.Envelope = localFailEnvelope(api.CodeInternal, err.Error(), nil)
 		// Persist key so --retry-last reuses it after network failure.
-		_ = saveLastRun(opts, opts.Capability, key, opts.InputJSON)
+		_ = saveLastRun(opts, opts.Capability, key, opts.InputJSON, false)
 		return res
 	}
-	_ = saveLastRun(opts, opts.Capability, key, opts.InputJSON)
+	_ = saveLastRun(opts, opts.Capability, key, opts.InputJSON, storedRetryableFailure(apiRes))
 
 	res.Envelope = apiRes.Body
 	if apiRes.Err != nil {
@@ -342,12 +351,22 @@ func lastRunPath(opts Options) string {
 	return ""
 }
 
-func saveLastRun(opts Options, capability, key string, input []byte) error {
+// storedRetryableFailure reports whether the server itself answered 500 with a retryable
+// `internal` envelope. The server stores that outcome on the key, so only a new key can succeed.
+// A network error, a redirect, a non-envelope body and the retryable `conflict` of a key still
+// processing all keep the key.
+func storedRetryableFailure(res *api.Response) bool {
+	e := res.Envelope.Error
+	return res.StatusCode == http.StatusInternalServerError && !res.Envelope.OK && e != nil &&
+		e.Code == api.CodeInternal && e.Retryable
+}
+
+func saveLastRun(opts Options, capability, key string, input []byte, freshKey bool) error {
 	path := lastRunPath(opts)
 	if path == "" {
 		return nil
 	}
-	lr := LastRun{Capability: capability, IdempotencyKey: key, InputJSON: string(input)}
+	lr := LastRun{Capability: capability, IdempotencyKey: key, InputJSON: string(input), FreshKey: freshKey}
 	b, _ := json.Marshal(lr)
 	return os.WriteFile(path, b, 0o600)
 }

@@ -144,14 +144,14 @@ fn an_unknown_surface_in_config_fails_boot() {
     assert_eq!(error, BootError::UnknownSurface("ftp".to_string()));
     assert_eq!(
         error.to_string(),
-        "unknown surface \"ftp\" in config; v1 surfaces are http, cli and artisan"
+        "unknown surface \"ftp\" in config; known surfaces are web, http, cli and artisan"
     );
 }
 
 #[test]
 fn config_defaults_to_every_surface_and_output_validation() {
     let config = RegistryConfig::default();
-    assert_eq!(config.surfaces, ["http", "cli", "artisan"]);
+    assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
     assert!(config.validate_output);
     assert_eq!(config.idempotency_ttl_hours, 24);
 }
@@ -184,8 +184,28 @@ fn effective_surfaces_are_the_capability_surfaces_within_the_global_set() {
 #[test]
 fn surfaces_combine_and_name_themselves() {
     let all = Surfaces::all();
-    assert_eq!(all, Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN);
-    assert_eq!(all.names(), ["http", "cli", "artisan"]);
+    assert_eq!(
+        all,
+        Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN
+    );
+    assert_eq!(all.names(), ["web", "http", "cli", "artisan"]);
+    assert_eq!(
+        (Surfaces::ARTISAN | Surfaces::WEB | Surfaces::CLI).names(),
+        ["web", "cli", "artisan"],
+        "names come in wire order, whatever order the set was built in"
+    );
+    assert!(Surfaces::WEB.allows(Caller::Web));
+    assert!(!Surfaces::WEB.allows(Caller::Http));
+    assert!(!(Surfaces::HTTP | Surfaces::CLI).allows(Caller::Web));
+    assert_eq!(Surfaces::from_names(["web"]).unwrap(), Surfaces::WEB);
+    assert_eq!(
+        Surfaces::from_names(["artisan", "cli", "http", "web"]).unwrap(),
+        Surfaces::all()
+    );
+    assert_eq!(
+        Surfaces::from_names(["WEB"]).unwrap_err(),
+        BootError::UnknownSurface("WEB".to_string())
+    );
     assert_eq!(Surfaces::empty().names(), Vec::<&str>::new());
     assert!(Surfaces::empty().is_empty());
     assert!(!all.is_empty());
@@ -214,6 +234,7 @@ fn surfaces_combine_and_name_themselves() {
 #[test]
 fn callers_name_their_surface() {
     for (caller, name, surface) in [
+        (Caller::Web, "web", Surfaces::WEB),
         (Caller::Http, "http", Surfaces::HTTP),
         (Caller::Cli, "cli", Surfaces::CLI),
         (Caller::Artisan, "artisan", Surfaces::ARTISAN),
@@ -230,6 +251,12 @@ fn only_cli_and_http_come_from_a_token_row() {
     assert_eq!(Caller::from_token_value("cli"), Some(Caller::Cli));
     assert_eq!(Caller::from_token_value("http"), Some(Caller::Http));
     assert_eq!(Caller::from_token_value("artisan"), None);
+    assert_eq!(
+        Caller::from_token_value("web"),
+        None,
+        "a browser session is never a token"
+    );
+    assert_eq!(Caller::from_token_value("WEB"), None);
     assert_eq!(Caller::from_token_value("CLI"), None);
     assert_eq!(Caller::from_token_value("admin"), None);
     assert_eq!(Caller::from_token_value(""), None);

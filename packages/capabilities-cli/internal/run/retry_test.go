@@ -2,8 +2,10 @@ package run
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -184,5 +186,151 @@ func TestRetryLastWithCorruptRecordFailsClosed(t *testing.T) {
 	res := Run(context.Background(), opts)
 	if res.ExitCode != ExitValidation || rec.N != 0 {
 		t.Fatalf("exit %d, posts %d", res.ExitCode, rec.N)
+	}
+}
+
+// okInvoke is a success envelope for an invoke.
+const okInvoke = `{"ok":true,"data":{"invoice_id":1},"meta":{"request_id":"r2","capability":"create-invoice"}}`
+
+// retryOnce answers the first invoke with status and body, and every later invoke with success.
+func retryOnce(status int, body string) http.HandlerFunc {
+	n := 0
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Write([]byte(okInvoke))
+			return
+		}
+		n++
+		if n == 1 {
+			w.WriteHeader(status)
+			w.Write([]byte(body))
+			return
+		}
+		w.Write([]byte(okInvoke))
+	}
+}
+
+// retryLastAfter runs once with key "first", then --retry-last with no key and no input, and
+// returns the keys and bodies the server saw and the retry's result.
+func retryLastAfter(t *testing.T, handler http.HandlerFunc) (keys, bodies []string, retry *Result) {
+	t.Helper()
+	opts, rec := harness(t, handler)
+	opts.IdempotencyKey = "first"
+	first := Run(context.Background(), opts)
+	if first.ExitCode == ExitOK {
+		t.Fatal("the first run should fail", first.Stdout)
+	}
+	keys, bodies = append(keys, rec.Key), append(bodies, string(rec.Body))
+	opts.RetryLast = true
+	opts.IdempotencyKey = ""
+	opts.InputJSON = nil
+	retry = Run(context.Background(), opts)
+	if retry.ExitCode != ExitOK {
+		t.Fatal(retry.ExitCode, retry.Stderr)
+	}
+	keys, bodies = append(keys, rec.Key), append(bodies, string(rec.Body))
+	return keys, bodies, retry
+}
+
+func TestRetrylastafterretryableserverinternalmintsfreshkey(t *testing.T) {
+	keys, bodies, retry := retryLastAfter(t, retryOnce(http.StatusInternalServerError,
+		`{"ok":false,"error":{"code":"internal","message":"The request could not be completed. Retry with a new idempotency key.","retryable":true}}`))
+	if keys[1] == "first" || keys[1] == "" {
+		t.Fatalf("the server stored the failure on %q, so the retry needs a new key: %q", keys[0], keys[1])
+	}
+	if retry.IdempotencyKey != keys[1] {
+		t.Fatal(retry.IdempotencyKey, keys[1])
+	}
+	if bodies[1] != bodies[0] {
+		t.Fatalf("the retry keeps the input: %s vs %s", bodies[0], bodies[1])
+	}
+	if !strings.Contains(retry.Stderr, "new Idempotency-Key") {
+		t.Fatal(retry.Stderr)
+	}
+}
+
+func TestRetrylastkeepskeyafterfailuresthatarenotastoredserverinternal(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"processing conflict": retryOnce(http.StatusConflict,
+			`{"ok":false,"error":{"code":"conflict","message":"still processing","retryable":true}}`),
+		"internal not retryable": retryOnce(http.StatusInternalServerError,
+			`{"ok":false,"error":{"code":"internal","message":"x","retryable":false}}`),
+		"internal envelope on another status": retryOnce(http.StatusBadGateway,
+			`{"ok":false,"error":{"code":"internal","message":"x","retryable":true}}`),
+		"non-envelope 500": retryOnce(http.StatusInternalServerError, `<html>oops</html>`),
+		"malformed 200":    retryOnce(http.StatusOK, `not json`),
+	}
+	for name, handler := range cases {
+		t.Run(name, func(t *testing.T) {
+			keys, bodies, retry := retryLastAfter(t, handler)
+			if keys[1] != "first" {
+				t.Fatalf("the retry must reuse the key: %q", keys[1])
+			}
+			if bodies[1] != bodies[0] {
+				t.Fatalf("%s vs %s", bodies[0], bodies[1])
+			}
+			if strings.Contains(retry.Stderr, "new Idempotency-Key") {
+				t.Fatal(retry.Stderr)
+			}
+		})
+	}
+}
+
+func TestRetrylastkeepskeyafteranetworkfailure(t *testing.T) {
+	// The handler takes mu before it drops a connection, and the test takes it before reading
+	// rec: a hijacked close gives the race detector no other happens-before edge.
+	var mu sync.Mutex
+	down := true
+	opts, rec := harness(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		drop := r.Method == http.MethodPost && down
+		mu.Unlock()
+		if drop {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		w.Write([]byte(okInvoke))
+	})
+	opts.IdempotencyKey = "first"
+	if first := Run(context.Background(), opts); first.ExitCode != ExitInternal {
+		t.Fatal(first.ExitCode, first.Stdout)
+	}
+	mu.Lock()
+	sent := string(rec.Body)
+	down = false
+	mu.Unlock()
+	opts.RetryLast = true
+	opts.IdempotencyKey = ""
+	opts.InputJSON = nil
+	retry := Run(context.Background(), opts)
+	mu.Lock()
+	key, body := rec.Key, string(rec.Body)
+	mu.Unlock()
+	if retry.ExitCode != ExitOK || key != "first" || body != sent {
+		t.Fatalf("exit %d, key %q, body %s: %s", retry.ExitCode, key, body, retry.Stderr)
+	}
+	if strings.Contains(retry.Stderr, "new Idempotency-Key") {
+		t.Fatal(retry.Stderr)
+	}
+}
+
+func TestRetrylastafterstoredfailureusesamanualkeyandthenreusesthenewkey(t *testing.T) {
+	opts, rec := harness(t, retryOnce(http.StatusInternalServerError,
+		`{"ok":false,"error":{"code":"internal","message":"x","retryable":true}}`))
+	opts.IdempotencyKey = "first"
+	_ = Run(context.Background(), opts)
+	opts.RetryLast = true
+	opts.IdempotencyKey = "manual"
+	if res := Run(context.Background(), opts); res.ExitCode != ExitOK || rec.Key != "manual" {
+		t.Fatalf("exit %d, key %q", res.ExitCode, rec.Key)
+	}
+	opts.IdempotencyKey = ""
+	if res := Run(context.Background(), opts); res.ExitCode != ExitOK || rec.Key != "manual" {
+		t.Fatalf("after a success the next retry reuses the key: exit %d, key %q", res.ExitCode, rec.Key)
 	}
 }

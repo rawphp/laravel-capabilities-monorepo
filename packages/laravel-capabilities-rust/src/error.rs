@@ -72,7 +72,10 @@ impl ErrorCode {
         self.row().2
     }
 
-    /// Whether a client may retry the same request.
+    /// Whether a new request may succeed where this one failed. When the failure is an outcome
+    /// of `run` stored on an idempotency key, a retry under that key replays it and does not run
+    /// the capability again, so that retry needs a fresh key. A stored `internal` failure's
+    /// message says so.
     pub const fn retryable(self) -> bool {
         self.row().3
     }
@@ -171,8 +174,39 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-impl From<DomainError> for Failure {
-    fn from(error: DomainError) -> Self {
+/// The message a caller sees for an `internal` failure; the detail goes only to the log.
+pub(crate) const INTERNAL_MESSAGE: &str = "The request could not be completed. Retry later.";
+
+/// The message of an `internal` failure stored on an idempotency key. That key replays it and
+/// never runs `run` again, so the caller needs a new key.
+pub(crate) const STORED_INTERNAL_MESSAGE: &str =
+    "The request could not be completed. Retry with a new idempotency key.";
+
+/// Log an internal failure's detail at error level and return the generic failure.
+pub(crate) fn internal_failure(capability: Option<&str>, details: impl fmt::Display) -> Failure {
+    match capability {
+        Some(capability) => tracing::error!(
+            target: "capabilities",
+            capability,
+            error = %details,
+            "capability invocation failed"
+        ),
+        None => {
+            tracing::error!(target: "capabilities", error = %details, "capability invocation failed")
+        }
+    }
+    Failure::new(ErrorCode::Internal, INTERNAL_MESSAGE)
+}
+
+impl Failure {
+    /// The failure for a `DomainError` from `run`. Copies the code, status, message and
+    /// violations. An `internal` error is the exception: its message is logged at error level,
+    /// with the capability's name when there is one, and the failure carries the generic message
+    /// and no violations, because they may repeat the detail.
+    pub(crate) fn from_domain(error: DomainError, capability: Option<&str>) -> Self {
+        if error.code == ErrorCode::Internal {
+            return internal_failure(capability, error.message);
+        }
         Self {
             code: error.code,
             message: error.message,
@@ -183,9 +217,19 @@ impl From<DomainError> for Failure {
     }
 }
 
-/// The failure a capability's `run` may return. Only the D-018 domain codes are reachable:
-/// `domain_error` (422, or 409 through [`DomainError::with_conflict_status`]), `not_found` and
-/// `conflict`.
+impl From<DomainError> for Failure {
+    /// Copies the code, status, message and violations. An `internal` error is the exception: its
+    /// message is logged at error level, and the failure carries the generic message and no
+    /// violations, because they may repeat the detail.
+    fn from(error: DomainError) -> Self {
+        Self::from_domain(error, None)
+    }
+}
+
+/// The failure a capability's `run` may return. Only the D-018 domain codes and `internal` are
+/// reachable: `domain_error` (422, or 409 through [`DomainError::with_conflict_status`]),
+/// `not_found`, `conflict`, and `internal` (500, retryable) for an infrastructure failure whose
+/// message goes only to the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainError {
     code: ErrorCode,
@@ -217,6 +261,16 @@ impl DomainError {
     /// `conflict`, 409.
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::with_code(ErrorCode::Conflict, message)
+    }
+
+    /// `internal`, 500 and retryable: an infrastructure failure, such as a database that does
+    /// not answer. The message is logged at error level, and violations added to it are dropped
+    /// too. The outcome is stored on the idempotency key and replayed like any other, so a keyed
+    /// caller sees "The request could not be completed. Retry with a new idempotency key." An
+    /// unkeyed caller, whose outcome is not stored, sees "The request could not be completed.
+    /// Retry later."
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::with_code(ErrorCode::Internal, message)
     }
 
     /// Answer a `domain_error` with 409 instead of 422. Other codes keep their status.
@@ -266,7 +320,7 @@ pub enum BootError {
     InvalidName(String),
     /// A name is one the API routes use.
     ReservedName(String),
-    /// The config names a surface v1 does not have.
+    /// The config names a surface the crate does not have.
     UnknownSurface(String),
     /// A capability's input or output schema does not compile.
     InvalidSchema {
@@ -292,7 +346,8 @@ impl fmt::Display for BootError {
             ),
             BootError::UnknownSurface(name) => write!(
                 f,
-                "unknown surface \"{name}\" in config; v1 surfaces are http, cli and artisan"
+                "unknown surface \"{name}\" in config; known surfaces are {}",
+                crate::surface::known_surfaces()
             ),
             BootError::InvalidSchema {
                 capability,
