@@ -318,7 +318,7 @@ v1 ships what the CLI's `--token` login needs and nothing more:
 Same split as PHP (`HttpRequestContext` → controller → `HttpResponse`, then `IlluminateHttpBridge`):
 
 - `Api::handle(ApiRequest) -> ApiResponse` holds all routing, auth and envelope logic. It has no Laravel types, and fixture replay targets it.
-- A small bridge module converts Laravel for Rust requests to `ApiRequest`, converts `ApiResponse` back, and registers the nine PHP routes under the configured prefix in the `api` group. The approval routes return a `not_found` envelope until phase 3.
+- A small bridge module converts Laravel for Rust requests to `ApiRequest`, converts `ApiResponse` back, and registers the nine PHP routes under the configured prefix in the `api` group. The approval routes return a `not_found` envelope; approvals are not planned (see Phases).
 - Every route requires a token except the three auth stubs. `health` requires a token, matching PHP's default (`health_public = false`).
 - `GET /capabilities?include_schemas=1` and `?include=schemas` are supported, as in PHP's `CapabilityController::list`.
 - The bridge reads a body as PHP's `IlluminateHttpBridge` does. A body that looks like JSON (a content type that names JSON, or text that opens with `{` or `[`) is decoded; any other body is its form or multipart fields, without files. A body that looks like JSON but does not parse is, on invoke only, `validation_failed` "Malformed JSON body." with the violation `body` / `invalid_json`, after the token check and before the name lookup, as in `CapabilityController::invoke`. The bridge asks the API to authorize the request before it reads the body, then hands the API the parsed body or a malformed-body marker with the resolved token, so the API builds this envelope like any other and the token is resolved once. Only invoke reads the body, and only once the token is known good; the other routes never load it. A body over a limit, or a form the framework cannot read, is then the framework's own answer.
@@ -339,7 +339,7 @@ pub struct CapabilitiesConfig {
 }
 ```
 
-Boot fails on an unknown surface name. If neither `http` nor `cli` is enabled, the provider registers no routes. The registry's surface check still applies either way.
+Boot fails on an unknown surface name. If neither `http` nor `cli` is enabled, the provider registers no capability API routes. The registry's surface check still applies either way. From phase 3 the default is every compiled surface, and the `/mcp` routes follow the `mcp` surface alone: with feature `mcp` on and `mcp` enabled, the provider registers them whatever `http` and `cli` say.
 
 ### Console
 
@@ -395,7 +395,7 @@ AGENTS.md changes: add the fifth package to the table and layout, add the Rust c
 | RS-012 | For both servers' reference catalog snapshots, the Go CLI's local validator passes every `accept` vector |
 | RS-013 | `capabilities:token` uses 32 CSPRNG bytes, stores only the hash, prints the token once, and rejects unknown callers |
 | RS-014 | The Go CLI's `auth login --token`, `catalog`, `describe` and `run` pass against a sample Rust app on a real database (manual check, recorded in the PR) |
-| RS-015 | HTTP, `CapabilityBus::invoke` and `capabilities:run` share one pipeline; with neither `http` nor `cli` enabled, no routes are registered |
+| RS-015 | HTTP, `CapabilityBus::invoke` and `capabilities:run` share one pipeline; with neither `http` nor `cli` enabled, no capability API routes are registered (phase 3's `/mcp` routes follow the `mcp` surface, RS-018) |
 
 ## Phases
 
@@ -453,9 +453,9 @@ MyPick (`original-solutions/mypick`, its spec section 19) is the Rust app that a
 |---|---|
 | RS-016 | `Caller::Web` exists, only server code can pass it, a token row cannot name it, and `capabilities:token --caller=web` is refused; `Caller` is `#[non_exhaustive]`; `DomainError::internal` maps to 500 `internal`, its wire message is generic, the detail goes only to the log, and the outcome is stored on the claimed key |
 | RS-017 | `Surfaces::all()` and the `CAPABILITIES_SURFACES` default include every compiled surface; config can still only narrow |
-| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; a missing, unknown, expired or revoked token, or a `cli` or `http` token, is 401; `tools/list` leaves out capabilities whose effective surfaces lack `mcp`, and `tools/call` on one is a `forbidden` `isError` result; an `mcp` token on the HTTP API is `unauthenticated`; `GET` and `DELETE` are 405 |
+| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; a missing, unknown, expired or revoked token, or a `cli` or `http` token, is 401; `tools/list` leaves out capabilities whose effective surfaces lack `mcp`, and `tools/call` on one is a `forbidden` `isError` result; an `mcp` token on the HTTP API is `unauthenticated`; `GET` and `DELETE` are 405; the `/mcp` routes are registered whenever feature `mcp` is on and the `mcp` surface is enabled, even with `http` and `cli` off; a capability named `mcp` is `BootError::ReservedName` whether or not the feature is on |
 | RS-019 | An MCP `tools/call` with the same `idempotency_key` twice replays the first outcome and runs `run` once |
-| RS-020 | `CapabilityBus::dispatch` queues a `CapabilityJob` that re-authorizes as `Caller::Job` when it runs and keeps its idempotency key across retries; a retryable `Failure` retries the job up to its attempts, any other fails it with no retry, and no `Failure` completes it |
+| RS-020 | `CapabilityBus::dispatch` queues a `CapabilityJob` that re-authorizes as `Caller::Job` when it runs and keeps its idempotency key across retries; a retryable `Failure` retries the job up to its attempts, any other fails it with no retry, and no `Failure` completes it; a user who no longer exists fails the job with no retry; `dispatch` without a user loader (no `.sql(..)`) returns `not_configured` and queues nothing |
 | RS-021 | With feature `agent`, `tools` lists only capabilities on the `agent` surface, `call_tool` runs the pipeline as `Caller::Agent`, and `call_tool` on a capability off the `agent` surface returns `forbidden` |
 
 ## Risks
