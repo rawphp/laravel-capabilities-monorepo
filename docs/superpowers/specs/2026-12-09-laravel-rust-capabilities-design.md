@@ -35,8 +35,8 @@ Two implementations of one contract will drift unless something holds them toget
 
 - Porting the AI sibling (`laravel-capabilities-ai`) or messaging sibling.
 - Device-code or browser OAuth login. v1 issues personal access tokens from a console command.
-- Approvals (D-006), rate limits (D-013), scope resolver and tenants (D-003), job surface (D-002), MCP, `X-Capabilities-Caller` downgrade.
-- Mirroring into a split repo, or a crates.io release. Apps install from the monorepo with a Cargo git dependency (Cargo finds the package by name inside the repo). The empty public repo `rawphp/laravel-capabilities-rust` exists as the future split target; adding it to `split-packages.yml` waits until the crate is ready to publish.
+- Approvals (D-006), rate limits (D-013), scope resolver and tenants (D-003), job surface (D-002), MCP, `X-Capabilities-Caller` downgrade. Phase 3 later adds the job surface and MCP.
+- Mirroring into a split repo, or a crates.io release. Apps install from the monorepo with a Cargo git dependency (Cargo finds the package by name inside the repo). The empty public repo `rawphp/laravel-capabilities-rust` exists as the future split target; adding it to `split-packages.yml` waits until the crate is ready to publish. The split repo and crates.io release later shipped in v0.13.1.
 - Byte-identical JSON Schema between PHP and Rust. Schemas must agree on behaviour, which the schema vectors below check.
 
 ## Package layout
@@ -54,7 +54,7 @@ The README "Scope" section gets a fifth is / is-not row:
 | | |
 |---|---|
 | **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; token table and token command; in-process invoke |
-| **Is not** | A port of the PHP core; an LLM client or MCP server; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
+| **Is not** | A port of the PHP core; an LLM client; an MCP server (until the phase 3 `mcp` release, which moves it to **Is**); a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
 
 ## Wire contract fixtures (deliverable 1)
 
@@ -225,20 +225,21 @@ Rules:
 - `authorize` has no default, so every capability must say who may call it. A capability without it does not compile.
 - `run` is the only mutation path. It should call app code in `src/actions/`.
 - `Input` must be `Serialize + DeserializeOwned + JsonSchema`. In-process callers pass a typed `Input`; the bus serializes it and runs the same schema validation as HTTP, so no entry point skips the rules.
-- `surfaces()` defaults to every v1 surface and can only narrow.
+- `surfaces()` defaults to `Surfaces::all()`, every surface the crate was built with (the three v1 surfaces; phase 3 adds more), and can only narrow.
 - `mutates()` defaults to `true`. Read-only capabilities return `false` and skip idempotency.
-- `DomainError` is limited to D-018 codes: `domain_error` (422 by default, 409 selectable), `not_found`, `conflict`. Its message and optional violations go into the envelope.
+- `DomainError` is limited to D-018 codes: `domain_error` (422 by default, 409 selectable), `not_found`, `conflict`, and from phase 3 `internal`. Its message and optional violations go into the envelope.
 
 ### Surfaces and callers (v1)
 
-v1 surfaces are `http`, `cli` and `artisan`. Config holds the globally enabled set (default all three). A capability's effective surfaces are its own `surfaces()` intersected with the global set. The registry checks this on every entry point (HTTP, console, in-process), not only in the HTTP layer.
+v1 surfaces are `http`, `cli` and `artisan`. Config holds the globally enabled set (default all three; from phase 3, every compiled surface). A capability's effective surfaces are its own `surfaces()` intersected with the global set. The registry checks this on every entry point (HTTP, console, in-process), not only in the HTTP layer.
 
 | Entry point | Caller |
 |---|---|
 | Token row with `caller = 'cli'` | `cli` |
 | Token row with `caller = 'http'` | `http` |
+| Token row with `caller = 'mcp'` (phase 3) | `mcp`, at `POST {prefix}/mcp` only. The HTTP API rejects it as `unauthenticated` |
 | Token row with any other value | Rejected as `unauthenticated` (fail closed) |
-| `CapabilityBus<U>::invoke` in app code | The `Caller` enum value the server code passes (`Http`, `Cli`, `Artisan`). Nothing from the request is copied into it |
+| `CapabilityBus<U>::invoke` in app code | The `Caller` enum value the server code passes (`Http`, `Cli`, `Artisan`; phase 3 adds `Web`, `Mcp`, `Job` and `Agent`). Nothing from the request is copied into it |
 | `laravel capabilities:run` | `artisan` |
 
 `X-Capabilities-Caller` is ignored in v1. That's the safe subset of D-022: a client claim can never raise privilege.
@@ -257,7 +258,7 @@ Application::configure()
     })
 ```
 
-One registration path, no auto-discovery. Boot fails on a duplicate name, on a name outside `[a-z0-9][a-z0-9-]*`, and on the reserved names `health`, `auth` and `approvals`, which would collide with fixed routes. This replaces D-017's attribute discovery for Rust: Rust has no runtime reflection, and Laravel for Rust's own rule is "see every package in one place". No `with_auth` change is needed (see Auth).
+One registration path, no auto-discovery. Boot fails on a duplicate name, on a name outside `[a-z0-9][a-z0-9-]*`, and on the reserved names `health`, `auth` and `approvals` (phase 3 adds `mcp`), which would collide with fixed routes. This replaces D-017's attribute discovery for Rust: Rust has no runtime reflection, and Laravel for Rust's own rule is "see every package in one place". No `with_auth` change is needed (see Auth).
 
 ### Invoke pipeline (v1)
 
@@ -295,7 +296,7 @@ Nothing before `run` calls `run` on failure. The order up to validation matches 
   - `processing` (in flight, or left by a crash): `conflict`, 409, exit 5, `retryable: true`.
   - Completed, same hash: replay the stored outcome. A success envelope carries `meta.idempotent_replay = true`.
   - Completed, different hash: `conflict`, 409, exit 5, `retryable: false`.
-- **Store:** once `run` has been called, the outcome (success, `domain_error` or `output_invalid`) is stored on the row, so that key never runs again while the row lives.
+- **Store:** once `run` has been called, the outcome (success, `domain_error`, `output_invalid`, and from phase 3 `internal`) is stored on the row, so that key never runs again while the row lives.
 - **Crash:** a `processing` row is never replaced, even after its TTL. A crash between `run` and the store may have committed the mutation, so re-running could do it twice. That exact key stays in `conflict`. The CLI sends a fresh key on each new `run` unless the user passes `--retry-last` or `--idempotency-key`, so a stuck key blocks only a deliberate retry of that one request.
 - **No key:** a mutating call without a key runs without protection, matching PHP's default. The CLI always sends one.
 - **Expiry and prune:** completed rows expire after `CAPABILITIES_IDEMPOTENCY_TTL_HOURS` (default 24). The provider registers a daily scheduled task that deletes expired completed rows, so the table doesn't grow without bound. It never deletes `processing` rows.
@@ -307,7 +308,7 @@ v1 ships what the CLI's `--token` login needs and nothing more:
 - Migration `capability_tokens`: `id`, `user_id` (the app's user key, no foreign key declared), `name`, `caller`, `token_hash` (SHA-256 hex, unique), `expires_at` (null means no expiry), `created_at`.
 - Trait `TokenResolver<U>`: bearer token in, `(U, Caller)` or nothing out. The SQL implementation hashes the token, loads the row, rejects expired rows and unknown `caller` values, and loads the user. A token whose user row no longer exists is `unauthenticated`. Tests use an in-memory implementation. `resolve` is a read with no side effects, called once per request; HTTP invoke calls it before it reads the body. The plan settles the trait bound for loading `U` by key.
 - The crate does not implement Laravel for Rust's `RequestGuard` and does not use `Authenticate::via`. That middleware answers a failed login with Laravel's own 401 body, and the CLI needs the `unauthenticated` envelope (401, exit 3). `Api::handle` calls `TokenResolver` itself.
-- `laravel capabilities:token <user-id> --name=<n> [--caller=cli|http] [--expires=90d]` draws 32 bytes from the OS CSPRNG, prints the token once, and stores only the hash. Any other `--caller` value is an error. `laravel capabilities:token --revoke <id>` deletes the row.
+- `laravel capabilities:token <user-id> --name=<n> [--caller=cli|http|mcp] [--expires=90d]` (`mcp` from phase 3) draws 32 bytes from the OS CSPRNG, prints the token once, and stores only the hash. Any other `--caller` value is an error. `laravel capabilities:token --revoke <id>` deletes the row.
 - `POST /capabilities/auth/token`, `POST /auth/device` and `GET /auth/callback` return a `not_found` envelope telling the user to run `capabilities auth login --token`. This is a Rust unit test, not a shared fixture, because PHP implements these routes.
 
 `capabilities auth login --token` works unchanged: it verifies the token with `GET /capabilities` and reads `meta.caller`.
@@ -317,7 +318,7 @@ v1 ships what the CLI's `--token` login needs and nothing more:
 Same split as PHP (`HttpRequestContext` → controller → `HttpResponse`, then `IlluminateHttpBridge`):
 
 - `Api::handle(ApiRequest) -> ApiResponse` holds all routing, auth and envelope logic. It has no Laravel types, and fixture replay targets it.
-- A small bridge module converts Laravel for Rust requests to `ApiRequest`, converts `ApiResponse` back, and registers the nine PHP routes under the configured prefix in the `api` group. The approval routes return a `not_found` envelope until phase 3.
+- A small bridge module converts Laravel for Rust requests to `ApiRequest`, converts `ApiResponse` back, and registers the nine PHP routes under the configured prefix in the `api` group. The approval routes return a `not_found` envelope; approvals are not planned (see Phases).
 - Every route requires a token except the three auth stubs. `health` requires a token, matching PHP's default (`health_public = false`).
 - `GET /capabilities?include_schemas=1` and `?include=schemas` are supported, as in PHP's `CapabilityController::list`.
 - The bridge reads a body as PHP's `IlluminateHttpBridge` does. A body that looks like JSON (a content type that names JSON, or text that opens with `{` or `[`) is decoded; any other body is its form or multipart fields, without files. A body that looks like JSON but does not parse is, on invoke only, `validation_failed` "Malformed JSON body." with the violation `body` / `invalid_json`, after the token check and before the name lookup, as in `CapabilityController::invoke`. The bridge asks the API to authorize the request before it reads the body, then hands the API the parsed body or a malformed-body marker with the resolved token, so the API builds this envelope like any other and the token is resolved once. Only invoke reads the body, and only once the token is known good; the other routes never load it. A body over a limit, or a form the framework cannot read, is then the framework's own answer.
@@ -338,7 +339,7 @@ pub struct CapabilitiesConfig {
 }
 ```
 
-Boot fails on an unknown surface name. If neither `http` nor `cli` is enabled, the provider registers no routes. The registry's surface check still applies either way.
+Boot fails on an unknown surface name. If neither `http` nor `cli` is enabled, the provider registers no capability API routes. The registry's surface check still applies either way. From phase 3 the default is every compiled surface, and the `/mcp` routes follow the `mcp` surface alone: with feature `mcp` on and `mcp` enabled, the provider registers them whatever `http` and `cli` say.
 
 ### Console
 
@@ -394,7 +395,7 @@ AGENTS.md changes: add the fifth package to the table and layout, add the Rust c
 | RS-012 | For both servers' reference catalog snapshots, the Go CLI's local validator passes every `accept` vector |
 | RS-013 | `capabilities:token` uses 32 CSPRNG bytes, stores only the hash, prints the token once, and rejects unknown callers |
 | RS-014 | The Go CLI's `auth login --token`, `catalog`, `describe` and `run` pass against a sample Rust app on a real database (manual check, recorded in the PR) |
-| RS-015 | HTTP, `CapabilityBus::invoke` and `capabilities:run` share one pipeline; with neither `http` nor `cli` enabled, no routes are registered |
+| RS-015 | HTTP, `CapabilityBus::invoke` and `capabilities:run` share one pipeline; with neither `http` nor `cli` enabled, no capability API routes are registered (phase 3's `/mcp` routes follow the `mcp` surface, RS-018) |
 
 ## Phases
 
@@ -402,10 +403,60 @@ AGENTS.md changes: add the fifth package to the table and layout, add the Rust c
 |---|---|---|
 | 1 | `contract/wire/v1` with cases, error codes, schema vectors and `schemas/php.json`; sync tool; PHP replay test; Go decode and schema-vector test. The PHP authorize-before-claim fix is filed separately as #171. No Rust | nothing |
 | 2 | Rust crate v1 as above in the monorepo, CI job, skill, install guide | phase 1 |
+| 3 | Surfaces `web`, `mcp`, `job`, `agent` (section below), one issue and one minor release each | phase 2 |
 
-Not planned, listed for shape only: approvals with accept/reject, `X-Capabilities-Caller` downgrade, rate limits, scope and tenants, job surface, MCP via `rmcp`, device-code login, a split repo and crates.io release. Each needs a Rust app that asks for it and its own spec.
+Not planned, listed for shape only: approvals with accept/reject, `X-Capabilities-Caller` downgrade, rate limits, scope and tenants, device-code login. Each needs a Rust app that asks for it and its own spec. The split repo and crates.io release shipped in v0.13.1. The `web`, `mcp`, `job` and `agent` surfaces are phase 3 (next section).
 
 Each phase is a separate factory issue. Phase 1 is useful on its own, because it pins the PHP contract and the Go CLI against a file.
+
+## Phase 3: surfaces `web`, `mcp`, `job` and `agent` (2026-12-11)
+
+MyPick (`original-solutions/mypick`, its spec section 19) is the Rust app that asks. It routes every user action through `CapabilityBus` and never narrows `surfaces()`, so each surface added here reaches every MyPick capability after a version bump. Each surface is one factory issue and one minor release.
+
+### Shared rules
+
+- `Surfaces` and `Caller` gain one variant per surface. RS-016, the first phase 3 release, marks `Caller` `#[non_exhaustive]`, so each later variant is additive. That release breaks app code that matches every `Caller` variant, which a 0.x minor release may do. `Surfaces::all()` includes every surface the crate was built with. `CAPABILITIES_SURFACES` keeps its meaning (it can only narrow), and its default becomes every compiled surface.
+- `mcp` and `agent` sit behind Cargo features of the same name. `web` and `job` need no new dependency and are always compiled.
+- The audit line keeps its fields; `caller` takes the new values. It never contains input.
+- A surface that arrives through a bearer token resolves the user with the existing token store. A token works on the one transport its row's `caller` names: an `mcp` token only at `/mcp`, a `cli` or `http` token only on the HTTP API. No header changes the caller.
+- PHP has `mcp`, `job` and `agent` with the same names. `web` is Rust-only: PHP web code calls capabilities in process as `http`. The wire contract (`contract/wire/v1`) does not change; the new surfaces add no HTTP API cases.
+
+### `web`
+
+- `Caller::Web`, surface `web`. Only server code passes it: an app's session-authenticated web handler. No token row can say `web`, and `capabilities:token --caller=web` is refused.
+- Its purpose is to let `authorize` tell a signed-in browser from a token holder (for example, only a browser may create a token).
+- `DomainError::internal(message)` (500, `internal`, retryable) joins `new`, `not_found` and `conflict`, so `run` can report an infrastructure failure (a database error) without it becoming a 422 `domain_error`. The message on the wire is generic; the detail goes only to the log. Like every outcome of `run`, it is stored on the claimed key and replayed, so that key never runs `run` again. `retryable` means a new request with a fresh key may succeed, as with a `processing` conflict; a replay of the same key never does.
+
+### `mcp`
+
+- An MCP server over streamable HTTP at `POST {prefix}/mcp` inside the `api` group, so `mcp` joins the reserved names. It is reserved whether or not the feature is on, so turning the feature on never breaks boot, and that release lists the new reserved name as a breaking change. `GET` and `DELETE` on that path answer 405 (no server-sent-event stream, no sessions), so they never fall through to the describe route. Supported protocol versions: `2025-03-26` and `2025-06-18`. Stateless: every request carries `Authorization: Bearer <token>`, resolved by the token store. A missing, unknown, expired or revoked token, or one whose row's `caller` is not `mcp`, gets HTTP 401 before any JSON-RPC handling. MCP tokens come from `capabilities:token --caller=mcp`.
+- Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. `tools/list` returns every capability whose effective surfaces include `mcp`, with its name, description and input JSON Schema. `tools/call` invokes the bus with `Caller::Mcp`. Its result is the output data as JSON text content plus `structuredContent`; a `Failure` is a tool result with `isError: true` and the error code and message, so the model can read it.
+- A mutating tool's input schema gains an optional string `idempotency_key`, which the bus already reads from the input. A client that retries sends the same key; the crate never derives a key from the input, because two identical sends on purpose are legitimate.
+- A hand-written JSON-RPC handler for the five methods, with no MCP SDK dependency: the surface is small and stateless, and `rmcp` would bring its own HTTP stack.
+
+### `job`
+
+- `CapabilityJob { capability, user_id, input, idempotency_key }`, a queued job in the app's default queue, dispatched with `CapabilityBus::dispatch(..)`. When it runs it loads the user with the provider's user loader and invokes the bus with `Caller::Job`, so `authorize` runs again at execution time.
+- `dispatch` generates an idempotency key when the caller gives none, and the job keeps that key across retries, so a retried job never runs `run` twice. A user who no longer exists fails the job with no retry.
+- Laravel for Rust jobs are concrete types, so the job cannot name `CapabilityBus<U>`. The provider registers a type-erased invoker in the container (invoke by capability name and actor id, built from the bus and the `UserLoader`), and the job resolves it. Without `.sql(..)` there is no user loader, and `dispatch` returns `not_configured`.
+- A key left `processing` by a crash answers `conflict` (retryable) for ever, so the job stops after its configured attempts instead of retrying that key indefinitely.
+- How a `Failure` ends the job: a retryable code (`conflict` on a `processing` key, `internal`) errors the job, so the queue retries it up to its configured attempts. Any other code (`forbidden`, `validation_failed`, `not_found`, `domain_error`, `output_invalid`) fails the job with no retry, so it lands in failed jobs. A `Failure` never completes the job as a success. A stored outcome replays, so a retry helps only a failure that came before the key was claimed (a database error loading the user or claiming the key); an `internal` from `run` replays until the attempts run out.
+
+### `agent`
+
+- `CapabilityBus::tools(user)` returns the tool definitions (name, description, input JSON Schema) of every capability whose effective surfaces include `agent`. Listing does not run `authorize`; a call does. `CapabilityBus::call_tool(user, name, arguments)` invokes with `Caller::Agent`.
+- The crate stays free of LLM clients. An app's assistant (or a test) feeds `tools` to its model and passes tool calls back to `call_tool`.
+
+### Requirements
+
+| ID | Requirement |
+|---|---|
+| RS-016 | `Caller::Web` exists, only server code can pass it, a token row cannot name it, and `capabilities:token --caller=web` is refused; `Caller` is `#[non_exhaustive]`; `DomainError::internal` maps to 500 `internal`, its wire message is generic, the detail goes only to the log, and the outcome is stored on the claimed key |
+| RS-017 | `Surfaces::all()` and the `CAPABILITIES_SURFACES` default include every compiled surface; config can still only narrow |
+| RS-018 | With feature `mcp`, `POST {prefix}/mcp` answers `initialize`, `ping`, `tools/list` and `tools/call`; a call runs the full pipeline as `Caller::Mcp`; a failure is an `isError` tool result; a missing, unknown, expired or revoked token, or a `cli` or `http` token, is 401; `tools/list` leaves out capabilities whose effective surfaces lack `mcp`, and `tools/call` on one is a `forbidden` `isError` result; an `mcp` token on the HTTP API is `unauthenticated`; `GET` and `DELETE` are 405; the `/mcp` routes are registered whenever feature `mcp` is on and the `mcp` surface is enabled, even with `http` and `cli` off; a capability named `mcp` is `BootError::ReservedName` whether or not the feature is on |
+| RS-019 | An MCP `tools/call` with the same `idempotency_key` twice replays the first outcome and runs `run` once |
+| RS-020 | `CapabilityBus::dispatch` queues a `CapabilityJob` that re-authorizes as `Caller::Job` when it runs and keeps its idempotency key across retries; a retryable `Failure` retries the job up to its attempts, any other fails it with no retry, and no `Failure` completes it; a user who no longer exists fails the job with no retry; `dispatch` without a user loader (no `.sql(..)`) returns `not_configured` and queues nothing |
+| RS-021 | With feature `agent`, `tools` lists only capabilities on the `agent` surface, `call_tool` runs the pipeline as `Caller::Agent`, and `call_tool` on a capability off the `agent` surface returns `forbidden` |
 
 ## Risks
 
@@ -426,4 +477,4 @@ Non-blocking notes from the council's final round, for the implementation plan t
 
 ## Open questions
 
-1. Crate name on crates.io if it's ever published. Doesn't block anything until then.
+1. Crate name on crates.io: settled. The crate is published as `laravel-capabilities` (v0.13.1).
