@@ -137,7 +137,7 @@ fn a_reserved_name_fails_boot() {
     }
 }
 
-#[cfg(not(feature = "mcp"))]
+#[cfg(not(any(feature = "mcp", feature = "agent")))]
 #[test]
 fn an_unknown_surface_in_config_fails_boot() {
     let config = RegistryConfig {
@@ -155,7 +155,7 @@ fn an_unknown_surface_in_config_fails_boot() {
 #[test]
 fn config_defaults_to_every_surface_and_output_validation() {
     let config = RegistryConfig::default();
-    if !cfg!(feature = "mcp") {
+    if !cfg!(any(feature = "mcp", feature = "agent")) {
         assert_eq!(config.surfaces, ["web", "http", "cli", "artisan", "job"]);
     }
     assert_eq!(config.surfaces, Surfaces::all().names());
@@ -191,7 +191,7 @@ fn effective_surfaces_are_the_capability_surfaces_within_the_global_set() {
 #[test]
 fn surfaces_combine_and_name_themselves() {
     let all = Surfaces::all();
-    if !cfg!(feature = "mcp") {
+    if !cfg!(any(feature = "mcp", feature = "agent")) {
         assert_eq!(
             all,
             Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN | Surfaces::JOB
@@ -207,7 +207,7 @@ fn surfaces_combine_and_name_themselves() {
     assert!(!Surfaces::WEB.allows(Caller::Http));
     assert!(!(Surfaces::HTTP | Surfaces::CLI).allows(Caller::Web));
     assert_eq!(Surfaces::from_names(["web"]).unwrap(), Surfaces::WEB);
-    if !cfg!(feature = "mcp") {
+    if !cfg!(any(feature = "mcp", feature = "agent")) {
         assert_eq!(
             Surfaces::from_names(["job", "artisan", "cli", "http", "web"]).unwrap(),
             Surfaces::all()
@@ -244,6 +244,13 @@ fn surfaces_combine_and_name_themselves() {
             Surfaces::from_names(["mcp"]).unwrap_err(),
             BootError::UnknownSurface("mcp".to_string()),
             "mcp is a surface only with the feature"
+        );
+    }
+    if !cfg!(feature = "agent") {
+        assert_eq!(
+            Surfaces::from_names(["agent"]).unwrap_err(),
+            BootError::UnknownSurface("agent".to_string()),
+            "agent is a surface only with the feature"
         );
     }
 }

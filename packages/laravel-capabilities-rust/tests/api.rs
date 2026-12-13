@@ -285,11 +285,14 @@ async fn on_the_default_config_list_and_describe_show_web_first_among_the_effect
             .unwrap_or_else(|| panic!("{name} is listed"))
             .clone()
     };
-    let every = if cfg!(feature = "mcp") {
-        json!(["web", "http", "cli", "artisan", "job", "mcp"])
-    } else {
-        json!(["web", "http", "cli", "artisan", "job"])
-    };
+    let mut every = vec!["web", "http", "cli", "artisan", "job"];
+    if cfg!(feature = "mcp") {
+        every.push("mcp");
+    }
+    if cfg!(feature = "agent") {
+        every.push("agent");
+    }
+    let every = json!(every);
     assert_eq!(
         row("everywhere")["surfaces"],
         every,

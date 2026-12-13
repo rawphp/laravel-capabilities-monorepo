@@ -1,12 +1,12 @@
 # laravel-capabilities (Rust)
 
-Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, from a queued job through `CapabilityBus::dispatch`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
+Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, from a queued job through `CapabilityBus::dispatch`, from `laravel capabilities:run`, and as an LLM tool of the app's own assistant (feature `agent`). Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
 
 The crate is pre-stable (0.x). It is published on crates.io as [`laravel-capabilities`](https://crates.io/crates/laravel-capabilities), one version per release, and its source is mirrored to [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust).
 
 | | |
 |---|---|
-| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; an MCP server (feature `mcp`); token table and token command; in-process invoke; queued invoke |
+| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; an MCP server (feature `mcp`); LLM tool definitions and tool calls for an app's own assistant (feature `agent`); token table and token command; in-process invoke; queued invoke |
 | **Is not** | A port of the PHP core; an LLM client; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
 
 ## Supported databases
@@ -34,7 +34,7 @@ The idempotency identity (actor type, actor id, capability and key) compares byt
 cargo add laravel-capabilities --features mysql
 ```
 
-Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Add `mcp` for the MCP server (see [MCP server](#mcp-server)). Each crates.io version matches a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages.
+Enable the feature for your database: `mysql` (MySQL 8 or MariaDB), `postgres` or `sqlite`. The feature turns on Laravel for Rust's driver for that database, the crate's migrations and `LaravelDb`. Add `mcp` for the MCP server (see [MCP server](#mcp-server)), and `agent` to give the app's own assistant every capability as a tool (see [Agent tools](#agent-tools)). Each crates.io version matches a release tag; releases are tagged in lockstep with the other Laravel Capabilities packages.
 
 To pin a commit that is not released yet, use a Cargo git dependency instead: `cargo add --git https://github.com/rawphp/laravel-capabilities-rust laravel-capabilities --rev <commit> --features mysql` (`--tag vX.Y.Z` pins a release tag). Tags on this repo start with the release after v0.13.0. v0.13.0 itself is tagged only on the monorepo and is not on crates.io: `cargo add --git https://github.com/rawphp/laravel-capabilities-monorepo laravel-capabilities --tag v0.13.0 --features mysql`.
 
@@ -116,7 +116,7 @@ laravel capabilities:token 1 --name=laptop --caller=cli --expires=90d
 ```
 
 - The token is 32 bytes from the OS CSPRNG. It is printed once; only its SHA-256 hash is stored.
-- `--caller` is `cli` (the default) or `http`, or `mcp` with the `mcp` feature. Any other value is an error, `web` included: a browser session never comes from a token. Without the feature, `mcp` is refused and an `mcp` row resolves to nothing.
+- `--caller` is `cli` (the default) or `http`, or `mcp` with the `mcp` feature. Any other value is an error, `web` and `agent` included: a browser session or an in-process assistant never comes from a token. Without the feature, `mcp` is refused and an `mcp` row resolves to nothing.
 - `--expires` takes days or hours (`90d`, `12h`). Without it the token never expires.
 - `laravel capabilities:token --revoke <id>` deletes the token's row.
 
@@ -148,7 +148,7 @@ Then add one line to the Skills list in your app's `AGENTS.md`:
 | Env | Default | Meaning |
 |---|---|---|
 | `CAPABILITIES_PREFIX` | `capabilities` | Route prefix inside the `api` group |
-| `CAPABILITIES_SURFACES` | `web,http,cli,artisan,job`, plus `mcp` with the feature (every surface the crate compiles) | Globally enabled surfaces. Set, it can only narrow that set, and an unknown name fails boot. A capability's `surfaces()` can only narrow it further. With neither `http` nor `cli` set, the nine routes are not registered; the MCP route follows `mcp` alone |
+| `CAPABILITIES_SURFACES` | `web,http,cli,artisan,job`, plus `mcp` and `agent` with their features (every surface the crate compiles) | Globally enabled surfaces. Set, it can only narrow that set, and an unknown name fails boot. A capability's `surfaces()` can only narrow it further. With neither `http` nor `cli` set, the nine routes are not registered; the MCP route follows `mcp` alone |
 | `CAPABILITIES_VALIDATE_OUTPUT` | `true` | Validate output against its schema. A failure returns `output_invalid` |
 | `CAPABILITIES_IDEMPOTENCY_TTL_HOURS` | `24` | How long a completed idempotency row is kept |
 
@@ -211,7 +211,7 @@ The job runs at most 3 times. A key left `processing` by a crash keeps answering
 
 With the `mcp` feature and the `mcp` surface on, `POST /api/{prefix}/mcp` is an MCP server over Streamable HTTP. It is stateless: each POST carries one JSON-RPC 2.0 message and gets one JSON answer, with no session and no SSE stream. It needs no MCP SDK.
 
-**Turning on the feature exposes capabilities that keep the default `surfaces()`.** That default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set, so with the `mcp` feature every such capability becomes an MCP tool that any `mcp` token holder can call, as long as its `authorize` lets `Caller::Mcp` through. An `authorize` written for the older callers, with a `_ => Allow` arm or a `caller != Caller::Web` check, lets it through. Before you turn the feature on, return the surfaces each capability should have from `surfaces()`, or leave `mcp` out of `CAPABILITIES_SURFACES`. At boot, the crate logs one warning naming each capability, read-only or not, that is a tool only because of the default.
+**Turning on the feature exposes capabilities that keep the default `surfaces()`.** That default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set, so with the `mcp` feature every such capability becomes an MCP tool that any `mcp` token holder can call, as long as its `authorize` lets `Caller::Mcp` through. An `authorize` written for the older callers, with a `_ => Allow` arm or a `caller != Caller::Web` check, lets it through. Before you turn the feature on, return the surfaces each capability should have from `surfaces()`, or leave `mcp` out of `CAPABILITIES_SURFACES`. At boot, the crate logs one warning naming each capability, read-only or not, that is on `mcp` only because of the default. That includes a capability whose input is not an object, which `tools/list` leaves out: `tools/call` still reaches it by name. `tools/call` always sends a JSON object, so it runs such a capability only when its input schema accepts one, as an optional struct's does. A `()` input fails validation there before `authorize`.
 
 - Only a token whose row says `mcp` authenticates. Any other token, or none, gets 401 with `WWW-Authenticate: Bearer` before the body is read. The HTTP API answers an `mcp` token `unauthenticated` on every route.
 - `GET` and `DELETE` answer 405.
@@ -222,9 +222,31 @@ With the `mcp` feature and the `mcp` surface on, `POST /api/{prefix}/mcp` is an 
 
 Issue the client a token with `laravel capabilities:token <user-id> --name=<n> --caller=mcp`.
 
+## Agent tools
+
+With the `agent` feature, the `agent` surface gives an app's own assistant every capability as a tool. The crate holds no LLM client and adds no dependency for it: the app sends the tool definitions to its model and passes each tool call back to the bus.
+
+```rust
+let bus = laravel::resolve::<CapabilityBus<User>>().await?;
+let user = Arc::new(user);
+// The `tools` array of an Anthropic Messages API request.
+let tools = serde_json::to_value(bus.tools(user.clone()))?;
+// ... the model answers with a `tool_use` block: an `id`, a `name` and an `input` object.
+// Its `id` is the idempotency key, so a tool call the app replays runs `run` once.
+let result = bus.call_tool_with_key(user, &name, input, Some(&id)).await;
+```
+
+- `CapabilityBus::tools(user)` returns a `ToolDefinition` (`name`, `description`, `input_schema`) for each capability whose effective surfaces include `agent` and whose input is a JSON object, in registration order. It serializes to an entry of the Anthropic Messages API `tools` array. That API requires an object schema, so a capability with any other input (`()`, a list, a string) is not listed, although `call_tool` still runs it by name. A mutating capability's schema gains an optional `idempotency_key` string, as on MCP.
+- Listing does not run `authorize`, so the list can name a tool that `call_tool` then refuses for this user. `user` is reserved for filtering the list per user and is not read yet.
+- `CapabilityBus::call_tool(user, name, arguments)` runs the full pipeline as `Caller::Agent`: surface check, schema validation, `authorize`, idempotency, `run`, output validation and the audit line. A string `idempotency_key` in `arguments` is the key and is removed before validation, so a call the model retries with the same key runs `run` once. It answers `Result<Invoked, Failure>`: give the model the output data, or the failure's code and message, as the tool result.
+- `CapabilityBus::call_tool_with_key(user, name, arguments, idempotency_key)` is `call_tool` with the app's own key. For a mutating tool, pass the Messages API `tool_use.id`: the model may send no key, and the app may replay a turn. The app's key wins over an `idempotency_key` in `arguments`, which is still removed. With `None` or an empty key, the one in `arguments` is the fallback. A key that is not 1 to 128 of `A-Z a-z 0-9 . _ : -` fails validation before `authorize`.
+- No token row can say `agent` and no route serves it, so only server code reaches it.
+
+**Turning on the feature puts capabilities that keep the default `surfaces()` on `agent`.** As with `mcp`, that default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set. Such a capability is a tool that `call_tool` runs whenever its `authorize` lets `Caller::Agent` through. Return the surfaces each capability should have from `surfaces()`, or leave `agent` out of `CAPABILITIES_SURFACES`. At boot, the crate logs one warning naming each capability, read-only or not, that is on `agent` only because of the default. That includes a capability whose input is not an object: `tools` leaves it out, but `call_tool` runs it by name.
+
 ## Caller
 
-The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) or from server code (`Caller::Web`, `Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`, and a queued `CapabilityJob` is always `job`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
+The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) or from server code (`Caller::Web`, `Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`, a queued `CapabilityJob` is always `job`, and `CapabilityBus::call_tool` is always `agent`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
 
 | Surface | Caller | Who passes it |
 |---|---|---|
@@ -234,6 +256,7 @@ The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) o
 | `artisan` | `Caller::Artisan` | `capabilities:run`, or server code |
 | `job` | `Caller::Job` | A `CapabilityJob` queued with `CapabilityBus::dispatch`. No token row can say `job` |
 | `mcp` | `Caller::Mcp` | A token whose row says `mcp`, at the MCP endpoint only. Needs the `mcp` feature |
+| `agent` | `Caller::Agent` | `CapabilityBus::call_tool`, from an app's own assistant. No token row can say `agent`. Needs the `agent` feature |
 
 - `web` lets `authorize` tell a signed-in browser from a token holder, for example so that only a browser may create a token. It needs no Cargo feature and is always compiled. It is Rust-only: PHP web code calls capabilities as `http`. It adds no HTTP API routes or cases, and `contract/wire/v1` is unchanged. A capability's effective surfaces include `web` wherever it is on, so the `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`) lists `web` first, as `capabilities:list` does, although no token can call it. Treat that array as an open set of names.
 - `job` is always compiled and in the default surfaces, so a capability that keeps the default `surfaces()` can be dispatched. Only server code calls `dispatch`, and the job re-runs `authorize` as `Caller::Job`. Leave `job` out of a capability's `surfaces()`, or out of `CAPABILITIES_SURFACES`, to refuse it.
@@ -258,9 +281,9 @@ From `packages/laravel-capabilities-rust`:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
-cargo test --features mysql,postgres,sqlite,mcp
-cargo llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
+cargo clippy --all-targets --features mysql,postgres,sqlite,mcp,agent -- -D warnings
+cargo test --features mysql,postgres,sqlite,mcp,agent
+cargo llvm-cov --features mysql,postgres,sqlite,mcp,agent --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 ```
 
 Tests are unit tests against in-memory stores and a fake `Db`, with no database and no server. The exceptions are `tests/app.rs` and `tests/mcp.rs` (feature `mcp`), which boot an in-process app with no network or SQL. The wire contract this crate replays lives in `tests/fixtures/wire/v1/`, synced from the monorepo's `contract/wire/v1` ([source](https://github.com/rawphp/laravel-capabilities-monorepo/tree/main/contract/wire/v1)).

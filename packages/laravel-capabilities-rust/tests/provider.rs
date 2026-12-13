@@ -32,7 +32,7 @@ fn config(surfaces: &[&str]) -> CapabilitiesConfig {
 fn the_config_defaults_match_the_spec() {
     let config = CapabilitiesConfig::from_env(&env(&[]));
     assert_eq!(config.prefix, "capabilities");
-    if !cfg!(feature = "mcp") {
+    if !cfg!(any(feature = "mcp", feature = "agent")) {
         assert_eq!(config.surfaces, ["web", "http", "cli", "artisan", "job"]);
     }
     assert_eq!(

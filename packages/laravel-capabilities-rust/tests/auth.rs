@@ -60,7 +60,9 @@ async fn a_token_resolves_to_its_user_and_caller() {
 #[tokio::test]
 async fn a_row_with_another_caller_never_resolves() {
     let (r, _) = resolver();
-    let mut callers = vec!["artisan", "web", "job", "admin", "CLI", "MCP", ""];
+    let mut callers = vec![
+        "artisan", "web", "job", "agent", "AGENT", "admin", "CLI", "MCP", "",
+    ];
     if !cfg!(feature = "mcp") {
         callers.push("mcp");
     }

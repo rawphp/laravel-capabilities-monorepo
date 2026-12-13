@@ -132,6 +132,38 @@ impl Capability<User> for McpNoInput {
     }
 }
 
+/// On `mcp`, with an optional object as input: its schema is not of type `object`, so it is no
+/// MCP tool, yet it accepts the object `tools/call` sends.
+struct McpMaybeName;
+
+impl Capability<User> for McpMaybeName {
+    const NAME: &'static str = "mcp-maybe-name";
+    const DESCRIPTION: &'static str = "Read-only. Counts the letters of an optional name.";
+    type Input = Option<NameInput>;
+    type Output = CountOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::MCP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &Option<NameInput>) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: Option<NameInput>,
+    ) -> Result<CountOutput, DomainError> {
+        let count = input.map_or(0, |input| input.name.len() as i64);
+        Ok(CountOutput { count })
+    }
+}
+
 /// On `mcp`, with an output that is a list, not an object.
 struct McpNames;
 
@@ -210,7 +242,8 @@ impl Capability<User> for DefaultRead {
     }
 }
 
-/// Mutating, on every surface, with an input that is not an object, so it is no MCP tool.
+/// Mutating, on every surface, with an input that is not an object: `tools/list` leaves it out,
+/// and `tools/call` reaches it by name but never runs it, since `()` takes no object.
 struct DefaultNoInput;
 
 impl Capability<User> for DefaultNoInput {
@@ -335,33 +368,34 @@ fn the_mcp_surface_and_caller_exist_with_the_feature() {
 }
 
 #[test]
-fn every_surface_includes_mcp_and_config_names_it_last() {
+fn every_surface_includes_mcp_and_config_names_it_after_job() {
     assert!(Surfaces::all().contains(Surfaces::MCP));
-    assert_eq!(
-        Surfaces::all(),
-        Surfaces::WEB
-            | Surfaces::HTTP
-            | Surfaces::CLI
-            | Surfaces::ARTISAN
-            | Surfaces::JOB
-            | Surfaces::MCP
-    );
-    assert_eq!(
-        Surfaces::all().names(),
-        ["web", "http", "cli", "artisan", "job", "mcp"]
-    );
+    let all = Surfaces::WEB
+        | Surfaces::HTTP
+        | Surfaces::CLI
+        | Surfaces::ARTISAN
+        | Surfaces::JOB
+        | Surfaces::MCP;
+    let names = vec!["web", "http", "cli", "artisan", "job", "mcp"];
+    // `agent` follows `mcp` when both features are on.
+    #[cfg(feature = "agent")]
+    let (all, names) = (all | Surfaces::AGENT, [names, vec!["agent"]].concat());
+    let known = if cfg!(feature = "agent") {
+        "web, http, cli, artisan, job, mcp and agent"
+    } else {
+        "web, http, cli, artisan, job and mcp"
+    };
+    assert_eq!(Surfaces::all(), all);
+    assert_eq!(Surfaces::all().names(), names);
     assert_eq!(Surfaces::from_names(["mcp"]).unwrap(), Surfaces::MCP);
-    assert_eq!(
-        RegistryConfig::default().surfaces,
-        ["web", "http", "cli", "artisan", "job", "mcp"]
-    );
+    assert_eq!(RegistryConfig::default().surfaces, names);
     assert_eq!(
         CapabilitiesConfig::from_env(&Env::default()).surfaces,
-        ["web", "http", "cli", "artisan", "job", "mcp"]
+        names
     );
     assert_eq!(
         Surfaces::from_names(["ftp"]).unwrap_err().to_string(),
-        "unknown surface \"ftp\" in config; known surfaces are web, http, cli, artisan, job and mcp"
+        format!("unknown surface \"ftp\" in config; known surfaces are {known}")
     );
 }
 
@@ -942,6 +976,38 @@ async fn a_capability_whose_input_is_not_an_object_is_no_tool() {
 }
 
 #[tokio::test]
+async fn tools_call_runs_an_unlisted_capability_only_when_its_schema_takes_an_object() {
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(McpNoInput)
+        .add(McpMaybeName);
+    let tokens = provider.in_memory_tokens();
+    let token = tokens.issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let listed = result(&app, &token, json!(1), "tools/list", json!({})).await;
+    assert_eq!(listed["tools"], json!([]), "{listed}");
+
+    // `tools/call` always sends an object, which `()` refuses before `authorize` or `run`.
+    for arguments in [json!({}), Value::Null] {
+        let refused = failure(&call(&app, &token, "mcp-no-input", arguments).await);
+        assert_eq!(refused["code"], "validation_failed", "{refused}");
+    }
+    let bare = result(
+        &app,
+        &token,
+        json!(1),
+        "tools/call",
+        json!({ "name": "mcp-no-input" }),
+    )
+    .await;
+    assert_eq!(failure(&bare)["code"], "validation_failed", "{bare}");
+
+    // An optional object accepts it, so it runs by name although no list shows it.
+    let ran = call(&app, &token, "mcp-maybe-name", json!({ "name": "abc" })).await;
+    assert_eq!(ran["isError"], false, "{ran}");
+    assert_eq!(ran["structuredContent"], json!({ "count": 3 }), "{ran}");
+}
+
+#[tokio::test]
 async fn an_output_that_is_not_an_object_is_text_alone() {
     let provider = CapabilitiesServiceProvider::<User>::new().add(McpNames);
     let tokens = provider.in_memory_tokens();
@@ -985,15 +1051,81 @@ fn default_tool_warnings(surfaces: &[&str]) -> Vec<String> {
 
 #[test]
 fn boot_warns_about_each_tool_on_mcp_only_by_default() {
-    // Read-only or not, each tool that keeps the default is named. `mcp-count` lists `mcp`
-    // itself and `default-no-input` is no tool, so neither is.
+    // Read-only or not, listed or not, each capability that keeps the default is named, since
+    // it is on `mcp` and `tools/call` takes any name; `default-no-input` is named although
+    // `tools/call` cannot run it. `mcp-count` lists `mcp` itself, so it is not named.
     assert_eq!(
         default_tool_warnings(&["web", "http", "cli", "artisan", "job", "mcp"]),
-        ["default-write, default-read"]
+        ["default-write, default-read, default-no-input"]
     );
 }
 
 #[test]
 fn boot_does_not_warn_when_config_leaves_mcp_off() {
     assert!(default_tool_warnings(&["http", "cli"]).is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP and agent stay apart when both are compiled.
+// ---------------------------------------------------------------------------------------------
+
+/// Read-only, on `agent` alone.
+#[cfg(feature = "agent")]
+struct AgentOnly(Arc<Probe>);
+
+#[cfg(feature = "agent")]
+impl Capability<User> for AgentOnly {
+    const NAME: &'static str = "agent-only";
+    const DESCRIPTION: &'static str = "Read-only. On agent alone.";
+    type Input = MessageInput;
+    type Output = MessageOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::AGENT
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &MessageInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: MessageInput,
+    ) -> Result<MessageOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Ok(MessageOutput {
+            message: input.message,
+        })
+    }
+}
+
+#[cfg(feature = "agent")]
+#[tokio::test]
+async fn an_agent_only_capability_is_no_mcp_tool_and_tools_call_refuses_it() {
+    let probe = Arc::new(Probe::default());
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(AgentOnly(probe.clone()))
+        .add(McpEcho(probe.clone()));
+    let token = provider.in_memory_tokens().issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let answer = result(&app, &token, json!(2), "tools/list", json!({})).await;
+    let names: Vec<&str> = answer["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["mcp-echo"]);
+    let forbidden = failure(&call(&app, &token, "agent-only", json!({ "message": "hi" })).await);
+    assert_eq!(forbidden["code"], "forbidden");
+    assert_eq!(
+        forbidden["message"],
+        "Capability \"agent-only\" is not available on the mcp surface."
+    );
+    assert_eq!(probe.total_runs(), 0);
 }

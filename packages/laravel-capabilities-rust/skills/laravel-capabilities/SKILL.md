@@ -5,7 +5,7 @@ description: How to write and call capabilities in a Laravel for Rust app with t
 
 # Laravel Capabilities (Rust)
 
-A capability is one product operation, such as creating an invoice. It is defined once, with an input type, an output type, `authorize` and `run`, and registered on `CapabilitiesServiceProvider`. The HTTP capability API, the Go `capabilities` CLI, `laravel capabilities:run`, queued jobs and in-process code all reach it through one pipeline: surface check, schema validation, `authorize`, idempotency claim, `run`, output validation.
+A capability is one product operation, such as creating an invoice. It is defined once, with an input type, an output type, `authorize` and `run`, and registered on `CapabilitiesServiceProvider`. The HTTP capability API, the Go `capabilities` CLI, `laravel capabilities:run`, queued jobs, an app's own assistant (feature `agent`) and in-process code all reach it through one pipeline: surface check, schema validation, `authorize`, idempotency claim, `run`, output validation.
 
 ## Rules
 
@@ -63,7 +63,8 @@ impl Capability<User> for CreateInvoice {
 ```
 
 - `NAME` matches `[a-z0-9][a-z0-9-]*`. `health`, `auth`, `approvals` and `mcp` are reserved, `mcp` with or without the `mcp` feature. Boot fails on a duplicate or bad name.
-- `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`, `job`, plus `mcp` with the `mcp` feature). The app's `CAPABILITIES_SURFACES` can only narrow it. With `mcp` on, the capability is an MCP tool at `POST {prefix}/mcp`, called as `Caller::Mcp` by a token whose caller is `mcp`; leave `Surfaces::MCP` out of `surfaces()` to keep it off MCP. Boot warns about each capability, read-only or not, that is an MCP tool only because it keeps the default.
+- `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`, `job`, plus `mcp` and `agent` with their features). The app's `CAPABILITIES_SURFACES` can only narrow it. With `mcp` on, the capability is an MCP tool at `POST {prefix}/mcp`, called as `Caller::Mcp` by a token whose caller is `mcp`; leave `Surfaces::MCP` out of `surfaces()` to keep it off MCP. Boot warns about each capability, read-only or not and listed or not, that is on MCP only because it keeps the default.
+- With `agent` on, `bus.tools(user)` lists the capability as a `ToolDefinition` (`name`, `description`, `input_schema`, the Anthropic Messages API `tools` shape) for the app's own assistant, and `bus.call_tool(user, name, arguments)` runs it as `Caller::Agent`; for a mutating tool use `bus.call_tool_with_key(user, name, arguments, Some(tool_use_id))`, so a replayed tool call runs once. Boot warns about each capability, listed or not, that is on `agent` only because it keeps the default: `call_tool` runs a capability `tools` leaves out. Listing does not authorize; the call does. Leave `Surfaces::AGENT` out of `surfaces()` to keep it from the assistant. The crate has no LLM client: the app brings its own.
 - `mutates()` defaults to `true`. Return `false` from a read-only capability; it then takes no idempotency key.
 - `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict` for a domain refusal, and `DomainError::internal` (500, retryable) for an infrastructure failure such as a database error. Map such a failure to `internal`, never to `DomainError::new`. Its message goes only to the log; the caller gets a generic one. The outcome is stored on the idempotency key, so only a fresh key runs it again, and a keyed caller's message says so and says to check first: the failure may have come after a write. Any other failure is the pipeline's job, not `run`'s.
 

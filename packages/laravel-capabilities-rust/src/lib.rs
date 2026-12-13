@@ -10,6 +10,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+#[cfg(feature = "agent")]
+mod agent;
 mod api;
 mod auth;
 pub mod bridge;
@@ -30,7 +32,11 @@ mod registry;
 mod schema;
 pub mod sql;
 mod surface;
+#[cfg(any(feature = "mcp", feature = "agent"))]
+mod tool;
 
+#[cfg(feature = "agent")]
+pub use agent::ToolDefinition;
 pub use api::{API_VERSION, Api, ApiRequest, ApiResponse};
 pub use auth::{InMemoryTokenResolver, ResolvedToken, TokenResolver, hash_token};
 pub use bus::{CapabilityBus, DispatchError, Invoked};

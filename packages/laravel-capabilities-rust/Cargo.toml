@@ -40,3 +40,6 @@ postgres = ["laravel-rust/database-postgres"]
 sqlite = ["laravel-rust/database-sqlite"]
 # The MCP server at `POST {prefix}/mcp`, the `mcp` surface and the `mcp` token caller.
 mcp = []
+# The `agent` surface and `Caller::Agent`: `CapabilityBus::tools` and `CapabilityBus::call_tool`,
+# for an app's own assistant. No LLM client.
+agent = []
