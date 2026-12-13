@@ -331,7 +331,7 @@ async fn capabilities_token_two_issues_print_two_different_tokens() {
 #[tokio::test]
 async fn capabilities_token_rejects_a_caller_other_than_cli_or_http() {
     let (app, _, db, _) = sql_app(Dialect::Sqlite);
-    let mut callers = vec!["artisan", "web", "job"];
+    let mut callers = vec!["artisan", "web", "job", "agent"];
     if !cfg!(feature = "mcp") {
         callers.push("mcp");
     }

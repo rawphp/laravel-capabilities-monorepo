@@ -335,33 +335,34 @@ fn the_mcp_surface_and_caller_exist_with_the_feature() {
 }
 
 #[test]
-fn every_surface_includes_mcp_and_config_names_it_last() {
+fn every_surface_includes_mcp_and_config_names_it_after_job() {
     assert!(Surfaces::all().contains(Surfaces::MCP));
-    assert_eq!(
-        Surfaces::all(),
-        Surfaces::WEB
-            | Surfaces::HTTP
-            | Surfaces::CLI
-            | Surfaces::ARTISAN
-            | Surfaces::JOB
-            | Surfaces::MCP
+    let all = Surfaces::WEB
+        | Surfaces::HTTP
+        | Surfaces::CLI
+        | Surfaces::ARTISAN
+        | Surfaces::JOB
+        | Surfaces::MCP;
+    let names = vec!["web", "http", "cli", "artisan", "job", "mcp"];
+    let known = "web, http, cli, artisan, job and mcp";
+    // `agent` follows `mcp` when both features are on.
+    #[cfg(feature = "agent")]
+    let (all, names, known) = (
+        all | Surfaces::AGENT,
+        [names, vec!["agent"]].concat(),
+        "web, http, cli, artisan, job, mcp and agent",
     );
-    assert_eq!(
-        Surfaces::all().names(),
-        ["web", "http", "cli", "artisan", "job", "mcp"]
-    );
+    assert_eq!(Surfaces::all(), all);
+    assert_eq!(Surfaces::all().names(), names);
     assert_eq!(Surfaces::from_names(["mcp"]).unwrap(), Surfaces::MCP);
-    assert_eq!(
-        RegistryConfig::default().surfaces,
-        ["web", "http", "cli", "artisan", "job", "mcp"]
-    );
+    assert_eq!(RegistryConfig::default().surfaces, names);
     assert_eq!(
         CapabilitiesConfig::from_env(&Env::default()).surfaces,
-        ["web", "http", "cli", "artisan", "job", "mcp"]
+        names
     );
     assert_eq!(
         Surfaces::from_names(["ftp"]).unwrap_err().to_string(),
-        "unknown surface \"ftp\" in config; known surfaces are web, http, cli, artisan, job and mcp"
+        format!("unknown surface \"ftp\" in config; known surfaces are {known}")
     );
 }
 

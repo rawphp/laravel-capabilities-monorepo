@@ -1,0 +1,463 @@
+//! RS-021, the `agent` surface (feature `agent`): `CapabilityBus::tools` exports the catalog as
+//! LLM tool definitions and `CapabilityBus::call_tool` runs a tool call through the pipeline as
+//! `Caller::Agent`. No app, no LLM client: the bus is called directly, as an app's assistant
+//! would call it.
+#![cfg(feature = "agent")]
+
+mod common;
+
+use std::sync::Arc;
+
+use laravel_capabilities::prelude::*;
+use laravel_capabilities::{
+    BootError, CapabilityBus, ErrorCode, InMemoryIdempotencyStore, RegistryBuilder, RegistryConfig,
+    ToolDefinition,
+};
+use serde_json::{Value, json};
+
+use common::log::Log;
+use common::{CountOutput, MessageInput, MessageOutput, NameInput, Probe, RefEcho, User, user};
+
+/// Read-only, on `agent` and `http`. Its `authorize` lets only `Caller::Agent` through, so a
+/// success proves the call came in as the agent.
+struct AgentEcho(Arc<Probe>);
+
+impl Capability<User> for AgentEcho {
+    const NAME: &'static str = "agent-echo";
+    const DESCRIPTION: &'static str = "Read-only. Returns its input.";
+    type Input = MessageInput;
+    type Output = MessageOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::AGENT | Surfaces::HTTP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, cx: &Invocation<User>, _input: &MessageInput) -> Decision {
+        self.0.bump("authorize");
+        (!self.0.denies(Self::NAME) && cx.caller() == Caller::Agent).into()
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: MessageInput,
+    ) -> Result<MessageOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Ok(MessageOutput {
+            message: input.message,
+        })
+    }
+}
+
+/// Mutating, on `agent` alone: a counter that increments per run.
+struct AgentCount(Arc<Probe>);
+
+impl Capability<User> for AgentCount {
+    const NAME: &'static str = "agent-count";
+    const DESCRIPTION: &'static str = "Mutating. Counts its runs.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::AGENT
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        self.0.bump("authorize");
+        (!self.0.denies(Self::NAME)).into()
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
+/// Mutating, on `agent`, with no input: its schema is not an object, so it is no tool.
+struct AgentNoInput(Arc<Probe>);
+
+impl Capability<User> for AgentNoInput {
+    const NAME: &'static str = "agent-no-input";
+    const DESCRIPTION: &'static str = "Mutating. Takes no input.";
+    type Input = ();
+    type Output = CountOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::AGENT
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &()) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(&self, _cx: &Invocation<User>, _input: ()) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
+/// Mutating, keeping the default `surfaces()`: every compiled surface, `agent` included.
+struct DefaultWrite(Arc<Probe>);
+
+impl Capability<User> for DefaultWrite {
+    const NAME: &'static str = "default-write";
+    const DESCRIPTION: &'static str = "Mutating. Keeps the default surfaces.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
+/// A bus over `agent-echo`, `agent-count`, `agent-no-input`, `default-write` and `ref-echo`
+/// (`http` and `cli` only), with `surfaces` as the global set (`None`: the default, every
+/// compiled surface).
+fn bus(surfaces: Option<&[&str]>) -> (CapabilityBus<User>, Arc<Probe>) {
+    let probe = Arc::new(Probe::default());
+    let mut config = RegistryConfig::default();
+    if let Some(surfaces) = surfaces {
+        config.surfaces = surfaces.iter().map(|name| name.to_string()).collect();
+    }
+    let registry = RegistryBuilder::<User>::new()
+        .add(AgentEcho(probe.clone()))
+        .add(AgentCount(probe.clone()))
+        .add(AgentNoInput(probe.clone()))
+        .add(DefaultWrite(probe.clone()))
+        .add(RefEcho(probe.clone()))
+        .build(&config)
+        .expect("the registry boots");
+    let bus = CapabilityBus::new(registry, Arc::new(InMemoryIdempotencyStore::new()));
+    (bus, probe)
+}
+
+fn names(tools: &[ToolDefinition]) -> Vec<&str> {
+    tools.iter().map(|tool| tool.name.as_str()).collect()
+}
+
+fn tool<'a>(tools: &'a [ToolDefinition], name: &str) -> &'a ToolDefinition {
+    tools
+        .iter()
+        .find(|tool| tool.name == name)
+        .unwrap_or_else(|| panic!("{name} is a tool"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The surface and the caller.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn agent_is_a_compiled_surface_named_last() {
+    assert!(Surfaces::all().contains(Surfaces::AGENT));
+    assert_eq!(Surfaces::all().names().last(), Some(&"agent"));
+    assert_eq!(Surfaces::from_names(["agent"]).unwrap(), Surfaces::AGENT);
+    assert_eq!(Surfaces::AGENT.names(), ["agent"]);
+    assert_eq!(
+        RegistryConfig::default()
+            .surfaces
+            .last()
+            .map(String::as_str),
+        Some("agent"),
+        "the default global set is every compiled surface"
+    );
+    assert!(
+        Surfaces::from_names(["ftp"])
+            .unwrap_err()
+            .to_string()
+            .ends_with(" and agent"),
+        "the unknown-surface message names agent last"
+    );
+    assert_eq!(
+        Surfaces::from_names(["AGENT"]).unwrap_err(),
+        BootError::UnknownSurface("AGENT".to_string())
+    );
+}
+
+#[test]
+fn the_agent_caller_needs_the_agent_surface() {
+    assert_eq!(Caller::Agent.as_str(), "agent");
+    assert_eq!(Caller::Agent.to_string(), "agent");
+    assert_eq!(Caller::Agent.surface(), Surfaces::AGENT);
+    assert_eq!(serde_json::to_value(Caller::Agent).unwrap(), "agent");
+    assert!(Surfaces::AGENT.allows(Caller::Agent));
+    assert!(!Surfaces::AGENT.allows(Caller::Http));
+    assert!(
+        !(Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::JOB).allows(Caller::Agent)
+    );
+}
+
+#[test]
+fn no_token_resolves_to_the_agent_caller() {
+    assert_eq!(Caller::from_token_value("agent"), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `tools`: the catalog as tool definitions.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn tools_lists_only_agent_surface_capabilities_in_registration_order() {
+    let (bus, _) = bus(None);
+    let tools = bus.tools(user(1));
+    assert_eq!(
+        names(&tools),
+        ["agent-echo", "agent-count", "default-write"],
+        "ref-echo is not on agent, and agent-no-input takes no object"
+    );
+}
+
+#[tokio::test]
+async fn tools_is_empty_when_config_leaves_agent_off() {
+    let (bus, _) = bus(Some(&["web", "http", "cli", "artisan", "job"]));
+    assert!(bus.tools(user(1)).is_empty());
+}
+
+#[tokio::test]
+async fn listing_tools_does_not_authorize() {
+    let (bus, probe) = bus(None);
+    probe.deny("agent-echo");
+    probe.deny("agent-count");
+    let tools = bus.tools(user(1));
+    assert_eq!(probe.runs("authorize"), 0);
+    assert_eq!(probe.total_runs(), 0);
+    assert_eq!(
+        names(&tools),
+        ["agent-echo", "agent-count", "default-write"],
+        "a capability whose authorize would deny is still listed; the call is what authorizes"
+    );
+}
+
+#[tokio::test]
+async fn a_mutating_tool_offers_an_optional_idempotency_key() {
+    let (bus, _) = bus(None);
+    let tools = bus.tools(user(1));
+
+    let echo = tool(&tools, "agent-echo");
+    assert_eq!(echo.description, "Read-only. Returns its input.");
+    assert!(
+        echo.input_schema["properties"]
+            .get("idempotency_key")
+            .is_none()
+    );
+
+    for name in ["agent-count", "default-write"] {
+        let schema = &tool(&tools, name).input_schema;
+        assert_eq!(schema["type"], "object");
+        assert_eq!(
+            schema["properties"]["idempotency_key"],
+            json!({ "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" }),
+            "{name}"
+        );
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("name")), "{name}");
+        assert!(!required.contains(&json!("idempotency_key")), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_tool_definition_is_an_anthropic_messages_api_tool() {
+    let (bus, _) = bus(None);
+    let tools = bus.tools(user(1));
+    let echo = serde_json::to_value(tool(&tools, "agent-echo")).unwrap();
+    assert_eq!(
+        echo,
+        json!({
+            "name": "agent-echo",
+            "description": "Read-only. Returns its input.",
+            "input_schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "MessageInput",
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string", "maxLength": 200 }
+                },
+                "required": ["message"],
+                "additionalProperties": false
+            }
+        })
+    );
+    // The whole list is the `tools` array of a Messages API request.
+    let list = serde_json::to_value(&tools).unwrap();
+    assert_eq!(list[0], echo);
+    assert_eq!(list.as_array().unwrap().len(), 3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `call_tool`: the pipeline as `Caller::Agent`.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn call_tool_runs_the_pipeline_as_the_agent() {
+    let (bus, probe) = bus(None);
+    // Installs the recorder before the call, so the call's audit line is kept.
+    let before = Log::audits().len();
+    let invoked = bus
+        .call_tool(user(1), "agent-echo", json!({ "message": "hello" }))
+        .await
+        .expect("the call succeeds");
+    assert_eq!(invoked.data, json!({ "message": "hello" }));
+    assert!(!invoked.idempotent_replay);
+    assert_eq!(probe.runs("agent-echo"), 1);
+
+    let audits = Log::audits();
+    assert_eq!(audits.len(), before + 1);
+    let audit = audits.last().expect("an audit line");
+    assert_eq!(audit.str_field("caller"), Some("agent"));
+    assert_eq!(audit.str_field("capability"), Some("agent-echo"));
+    assert_eq!(audit.str_field("result"), Some("success"));
+}
+
+#[tokio::test]
+async fn call_tool_validates_the_arguments_before_authorize_and_run() {
+    let (bus, probe) = bus(None);
+    let failure = bus
+        .call_tool(user(1), "agent-count", json!({ "name": "" }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
+    assert!(!failure.violations.is_empty());
+    let failure = bus
+        .call_tool(user(1), "agent-count", json!({ "name": "a", "extra": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
+    let failure = bus
+        .call_tool(user(1), "agent-count", Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
+    assert_eq!(probe.runs("authorize"), 0);
+    assert_eq!(probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn call_tool_is_forbidden_when_authorize_denies() {
+    let (bus, probe) = bus(None);
+    probe.deny("agent-count");
+    let before = Log::audits().len();
+    let failure = bus
+        .call_tool(user(1), "agent-count", json!({ "name": "a" }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(probe.runs("authorize"), 1);
+    assert_eq!(probe.runs("agent-count"), 0);
+    let audits = Log::audits();
+    assert_eq!(audits.len(), before + 1, "a deny is audited");
+    assert_eq!(audits.last().unwrap().str_field("caller"), Some("agent"));
+}
+
+#[tokio::test]
+async fn call_tool_on_a_capability_off_the_agent_surface_is_forbidden() {
+    let (bus, probe) = bus(None);
+    let before = Log::audits().len();
+    let failure = bus
+        .call_tool(user(1), "ref-echo", json!({ "message": "hi" }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(
+        failure.message,
+        "Capability \"ref-echo\" is not available on the agent surface."
+    );
+    assert_eq!(probe.total_runs(), 0);
+    let audits = Log::audits();
+    assert_eq!(audits.len(), before + 1, "a surface deny is audited");
+    assert_eq!(audits.last().unwrap().str_field("caller"), Some("agent"));
+}
+
+#[tokio::test]
+async fn call_tool_is_forbidden_when_config_leaves_agent_off() {
+    let (bus, probe) = bus(Some(&["http", "cli"]));
+    let failure = bus
+        .call_tool(user(1), "agent-echo", json!({ "message": "hi" }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn call_tool_on_an_unknown_tool_is_not_found() {
+    let (bus, probe) = bus(None);
+    let failure = bus.call_tool(user(1), "nope", json!({})).await.unwrap_err();
+    assert_eq!(failure.code, ErrorCode::NotFound);
+    assert_eq!(probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn call_tool_with_the_same_key_twice_runs_once_and_replays() {
+    let (bus, probe) = bus(None);
+    let arguments = json!({ "name": "a", "idempotency_key": "retry-1" });
+    let first = bus
+        .call_tool(user(1), "agent-count", arguments.clone())
+        .await
+        .unwrap();
+    let second = bus
+        .call_tool(user(1), "agent-count", arguments)
+        .await
+        .unwrap();
+    assert_eq!(first.data, json!({ "count": 1 }));
+    assert!(!first.idempotent_replay);
+    assert_eq!(second.data, json!({ "count": 1 }));
+    assert!(second.idempotent_replay);
+    assert_eq!(probe.runs("agent-count"), 1);
+
+    let reused = bus
+        .call_tool(
+            user(1),
+            "agent-count",
+            json!({ "name": "b", "idempotency_key": "retry-1" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        reused.code,
+        ErrorCode::Conflict,
+        "the key with other arguments"
+    );
+
+    let fresh = bus
+        .call_tool(
+            user(1),
+            "agent-count",
+            json!({ "name": "a", "idempotency_key": "retry-2" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh.data, json!({ "count": 2 }));
+    assert_eq!(probe.runs("agent-count"), 2);
+}
+
+#[tokio::test]
+async fn call_tool_still_runs_a_capability_that_is_no_tool() {
+    // `agent-no-input` is on `agent` but takes no object, so `tools` leaves it out; a call by
+    // name still goes through the pipeline.
+    let (bus, probe) = bus(None);
+    let invoked = bus
+        .call_tool(user(1), "agent-no-input", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(invoked.data, json!({ "count": 1 }));
+    assert_eq!(probe.runs("agent-no-input"), 1);
+}
