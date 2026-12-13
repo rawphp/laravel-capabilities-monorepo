@@ -205,7 +205,7 @@ The job stores the dispatching user's `Actor::actor_id` as `user_id`, so the `Us
 
 `JobError` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm.
 
-The job runs at most 3 times. A key left `processing` by a crash keeps answering a retryable `conflict` (see [Idempotency and stuck keys](#idempotency-and-stuck-keys)), so the job stops after its third attempt. A job that fails for good logs `capability job failed` at error level, with the capability, the user id, the key and the error.
+The job runs at most 3 times. A key left `processing` by a crash keeps answering a retryable `conflict` (see [Idempotency and stuck keys](#idempotency-and-stuck-keys)), so the job stops after its third attempt. The second attempt waits 10 seconds and the third a minute, so a short outage, or a key that another worker still holds `processing` for the same call, has time to clear. A job that fails for good logs `capability job failed` at error level, with the capability, the user id, the key and the error.
 
 ## MCP server
 

@@ -59,9 +59,9 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   a user whose `actor_id` is another id (`JobError::UserMismatch`), a retryable failure the key
   already stores (`JobError::Stored`, such as `internal` from a mutating `run`, which the key
   would only replay) or a failure that is not retryable fails the job with no retry; any other
-  retryable failure, or a user loader error, retries with the same key. The job runs at most 3
-  times, because a key left `processing` answers a retryable `conflict` for ever, and a job that
-  fails for good logs `capability job failed` at error level. `JobQueue`, `JobInvoker` and
+  retryable failure, or a user loader error, retries with the same key, after 10 seconds and then
+  a minute. The job runs at most 3 times, because a key left `processing` answers a retryable
+  `conflict` for ever, and a job that fails for good logs `capability job failed` at error level. `JobQueue`, `JobInvoker` and
   `JobError` are public for tests and custom queues (`CapabilityBus::with_jobs`,
   `CapabilityBus::job_invoker`). `CapabilityJob` and `JobError` are `#[non_exhaustive]`; build
   a job with `CapabilityJob::new(..)` and `.with_key(..)`.

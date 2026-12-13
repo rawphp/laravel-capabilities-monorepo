@@ -104,6 +104,7 @@ let key = bus
 - A mutating capability gets a new idempotency key when you pass none (as an argument or as an `idempotency_key` field of the input), and every retry of the job reuses it, so a retry never runs `run` twice. Keep the returned key if you need to find the call later.
 - When the queue refuses the job, the `DispatchError` carries the key in `idempotency_key`. Dispatch again with that key, not a new one.
 - The job stores the user's `actor_id` and loads them by it with the provider's `UserLoader`, so the loader must find users by `actor_id`; otherwise the job fails with `JobError::UserMismatch`.
+- Any other retryable failure, or a user loader error, retries with the same key after 10 seconds, then after a minute; a third failure fails the job and logs `capability job failed`.
 - An `internal` failure from a mutating `run` is stored under the key, so the job fails at once instead of retrying (`JobError::Stored`). Check what it did, then dispatch again with a new key.
 - It needs `.sql(..)` on the provider; without it, `dispatch` answers `not_configured`.
 
