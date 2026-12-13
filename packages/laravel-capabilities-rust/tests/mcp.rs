@@ -132,6 +132,38 @@ impl Capability<User> for McpNoInput {
     }
 }
 
+/// On `mcp`, with an optional object as input: its schema is not of type `object`, so it is no
+/// MCP tool, yet it accepts the object `tools/call` sends.
+struct McpMaybeName;
+
+impl Capability<User> for McpMaybeName {
+    const NAME: &'static str = "mcp-maybe-name";
+    const DESCRIPTION: &'static str = "Read-only. Counts the letters of an optional name.";
+    type Input = Option<NameInput>;
+    type Output = CountOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::MCP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &Option<NameInput>) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: Option<NameInput>,
+    ) -> Result<CountOutput, DomainError> {
+        let count = input.map_or(0, |input| input.name.len() as i64);
+        Ok(CountOutput { count })
+    }
+}
+
 /// On `mcp`, with an output that is a list, not an object.
 struct McpNames;
 
@@ -211,7 +243,7 @@ impl Capability<User> for DefaultRead {
 }
 
 /// Mutating, on every surface, with an input that is not an object: `tools/list` leaves it out,
-/// but it is on MCP.
+/// and `tools/call` reaches it by name but never runs it, since `()` takes no object.
 struct DefaultNoInput;
 
 impl Capability<User> for DefaultNoInput {
@@ -944,6 +976,38 @@ async fn a_capability_whose_input_is_not_an_object_is_no_tool() {
 }
 
 #[tokio::test]
+async fn tools_call_runs_an_unlisted_capability_only_when_its_schema_takes_an_object() {
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(McpNoInput)
+        .add(McpMaybeName);
+    let tokens = provider.in_memory_tokens();
+    let token = tokens.issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let listed = result(&app, &token, json!(1), "tools/list", json!({})).await;
+    assert_eq!(listed["tools"], json!([]), "{listed}");
+
+    // `tools/call` always sends an object, which `()` refuses before `authorize` or `run`.
+    for arguments in [json!({}), Value::Null] {
+        let refused = failure(&call(&app, &token, "mcp-no-input", arguments).await);
+        assert_eq!(refused["code"], "validation_failed", "{refused}");
+    }
+    let bare = result(
+        &app,
+        &token,
+        json!(1),
+        "tools/call",
+        json!({ "name": "mcp-no-input" }),
+    )
+    .await;
+    assert_eq!(failure(&bare)["code"], "validation_failed", "{bare}");
+
+    // An optional object accepts it, so it runs by name although no list shows it.
+    let ran = call(&app, &token, "mcp-maybe-name", json!({ "name": "abc" })).await;
+    assert_eq!(ran["isError"], false, "{ran}");
+    assert_eq!(ran["structuredContent"], json!({ "count": 3 }), "{ran}");
+}
+
+#[tokio::test]
 async fn an_output_that_is_not_an_object_is_text_alone() {
     let provider = CapabilitiesServiceProvider::<User>::new().add(McpNames);
     let tokens = provider.in_memory_tokens();
@@ -988,7 +1052,8 @@ fn default_tool_warnings(surfaces: &[&str]) -> Vec<String> {
 #[test]
 fn boot_warns_about_each_tool_on_mcp_only_by_default() {
     // Read-only or not, listed or not, each capability that keeps the default is named, since
-    // `tools/call` takes any name. `mcp-count` lists `mcp` itself, so it is not named.
+    // it is on `mcp` and `tools/call` takes any name; `default-no-input` is named although
+    // `tools/call` cannot run it. `mcp-count` lists `mcp` itself, so it is not named.
     assert_eq!(
         default_tool_warnings(&["web", "http", "cli", "artisan", "job", "mcp"]),
         ["default-write, default-read, default-no-input"]
