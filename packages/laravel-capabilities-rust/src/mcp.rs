@@ -19,9 +19,9 @@ use crate::bridge;
 use crate::bus::CapabilityBus;
 use crate::capability::{Actor, internal};
 use crate::error::{ErrorCode, Failure, Violation};
-use crate::registry::{CapabilityEntry, Registry};
-use crate::surface::{Caller, Surfaces};
-use crate::tool::tool_schema;
+use crate::registry::Registry;
+use crate::surface::Caller;
+use crate::tool::{default_tools, tool_schema};
 
 /// The protocol versions the server speaks, oldest first. The last is the default.
 const PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2025-06-18"];
@@ -52,15 +52,10 @@ impl<U> Clone for McpServer<U> {
 /// the default `surfaces()`, which is every surface the crate compiles. The spec makes MCP part
 /// of that default, so turning the feature on puts such a capability on MCP with no change to it.
 pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
-    let names: Vec<&str> = registry
-        .entries()
-        .filter(|entry| {
-            entry.surfaces() == Surfaces::all() && tool_schema(entry, Caller::Mcp).is_some()
-        })
-        .map(CapabilityEntry::name)
-        .collect();
+    let names = default_tools(registry, Caller::Mcp);
     if !names.is_empty() {
         tracing::warn!(
+            surface = "mcp",
             capabilities = names.join(", ").as_str(),
             "capabilities: these capabilities are MCP tools because they keep the \
              default `surfaces()`, which includes `mcp` with the `mcp` feature; return the \

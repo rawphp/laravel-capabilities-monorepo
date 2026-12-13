@@ -135,6 +135,8 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             .unwrap_or_else(|| self.memory_tokens.clone());
         #[cfg(feature = "mcp")]
         crate::mcp::warn_default_tools(&registry);
+        #[cfg(feature = "agent")]
+        crate::agent::warn_default_tools(&registry);
         let mut bus = CapabilityBus::new(registry, store.clone());
         if self.sql.is_some() {
             bus = bus.with_jobs(Arc::new(LaravelQueue));

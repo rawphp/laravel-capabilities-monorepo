@@ -2,8 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::registry::CapabilityEntry;
-use crate::surface::Caller;
+use crate::registry::{CapabilityEntry, Registry};
+use crate::surface::{Caller, Surfaces};
 
 /// The key pattern the bus accepts, as a tool's `idempotency_key` property advertises it.
 const KEY_PATTERN: &str = "^[A-Za-z0-9._:-]{1,128}$";
@@ -38,4 +38,15 @@ pub(crate) fn tool_schema<U>(
         }
     }
     Some(schema)
+}
+
+/// The names of the tools on `caller`'s surface only because they keep the default
+/// `surfaces()`, which is every surface the crate compiles, in registration order. Each tool
+/// surface warns about these at boot, since turning its feature on puts them on it unchanged.
+pub(crate) fn default_tools<U>(registry: &Registry<U>, caller: Caller) -> Vec<&str> {
+    registry
+        .entries()
+        .filter(|entry| entry.surfaces() == Surfaces::all() && tool_schema(entry, caller).is_some())
+        .map(CapabilityEntry::name)
+        .collect()
 }
