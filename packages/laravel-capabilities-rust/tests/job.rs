@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::fake_db::FakeUsers;
 use common::log::Log;
@@ -14,6 +15,7 @@ use laravel_capabilities::sql::UserLoader;
 use laravel_capabilities::{
     BoxFuture, CapabilityBus, CapabilityJob, Claim, ErrorCode, IdempotencyIdentity,
     IdempotencyStore, JobError, JobInvoker, JobQueue, RegistryBuilder, RegistryConfig, StoreError,
+    StoredOutcome,
 };
 use serde_json::{Value, json};
 
@@ -721,6 +723,52 @@ async fn a_job_on_a_processing_key_answers_a_retryable_conflict() {
     assert!(error.retryable(), "{error:?}");
     assert_eq!(failure(error).code, ErrorCode::Conflict);
     assert_eq!(s.probe.total_runs(), 0);
+}
+
+/// A store that cannot be reached: no key is claimed and nothing is stored.
+struct DownStore;
+
+impl IdempotencyStore for DownStore {
+    fn claim<'a>(
+        &'a self,
+        _: &'a IdempotencyIdentity,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Claim, StoreError>> {
+        Box::pin(async { Err(StoreError::new("database is down")) })
+    }
+
+    fn complete<'a>(
+        &'a self,
+        _: &'a IdempotencyIdentity,
+        _: &'a str,
+        _: &'a StoredOutcome,
+        _: Duration,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async { Err(StoreError::new("database is down")) })
+    }
+
+    fn prune(&self) -> BoxFuture<'_, Result<usize, StoreError>> {
+        Box::pin(async { Err(StoreError::new("database is down")) })
+    }
+}
+
+#[tokio::test]
+async fn a_job_whose_key_cannot_be_claimed_retries_since_nothing_is_stored() {
+    Log::all();
+    let probe = Arc::new(Probe::default());
+    let registry = RegistryBuilder::new()
+        .add(JobCount(probe.clone(), Arc::new(Seen::default())))
+        .build(&RegistryConfig::default())
+        .unwrap();
+    let bus = CapabilityBus::new(registry, Arc::new(DownStore));
+    let invoker = bus.job_invoker(FakeUsers::with(&[1]) as Arc<dyn UserLoader<User>>);
+    let error = job("job-count", "1", Some("k-down"))
+        .execute(&*invoker)
+        .await
+        .unwrap_err();
+    assert!(error.retryable(), "{error:?}");
+    assert_eq!(failure(error).code, ErrorCode::Internal);
+    assert_eq!(probe.total_runs(), 0);
 }
 
 #[tokio::test]

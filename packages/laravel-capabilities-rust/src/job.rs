@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::bus::{CapabilityBus, Invoked};
+use crate::bus::{CapabilityBus, InvokeError, Invoked};
 use crate::capability::Actor;
 use crate::error::{ErrorCode, Failure, StoreError};
 use crate::sql::UserLoader;
@@ -202,20 +202,14 @@ impl<U: Actor> JobInvoker for BusInvoker<U> {
                     actor_id,
                 });
             }
-            let mut settled = false;
             self.bus
-                .invoke_settling(
-                    capability,
-                    user,
-                    Caller::Job,
-                    input,
-                    idempotency_key,
-                    &mut settled,
-                )
+                .invoke_settling(capability, user, Caller::Job, input, idempotency_key)
                 .await
-                .map_err(|failure| match failure.retryable && settled {
-                    true => JobError::Stored(failure),
-                    false => JobError::Failed(failure),
+                .map_err(|error| match error {
+                    InvokeError::Stored(failure) if failure.retryable => JobError::Stored(failure),
+                    InvokeError::Stored(failure) | InvokeError::Unstored(failure) => {
+                        JobError::Failed(failure)
+                    }
                 })
         })
     }

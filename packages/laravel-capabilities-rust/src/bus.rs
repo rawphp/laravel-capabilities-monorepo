@@ -154,13 +154,13 @@ impl<U: Actor> CapabilityBus<U> {
         input: Value,
         idempotency_key: Option<&str>,
     ) -> Result<Invoked, Failure> {
-        self.invoke_settling(name, user, caller, input, idempotency_key, &mut false)
+        self.invoke_settling(name, user, caller, input, idempotency_key)
             .await
+            .map_err(InvokeError::into_failure)
     }
 
-    /// [`invoke_value`](Self::invoke_value), which also sets `settled` once the outcome is held
-    /// under the idempotency key: the call claimed the key, so its outcome is stored, or it
-    /// replayed a stored one. A retry with the same key then only replays that outcome.
+    /// [`invoke_value`](Self::invoke_value), whose failure also says whether it is held under
+    /// the idempotency key.
     pub(crate) async fn invoke_settling(
         &self,
         name: &str,
@@ -168,10 +168,11 @@ impl<U: Actor> CapabilityBus<U> {
         caller: Caller,
         mut input: Value,
         idempotency_key: Option<&str>,
-        settled: &mut bool,
-    ) -> Result<Invoked, Failure> {
+    ) -> Result<Invoked, InvokeError> {
+        use InvokeError::{Stored, Unstored};
+
         let Some(entry) = self.registry.get(name) else {
-            return Err(unknown(name));
+            return Err(Unstored(unknown(name)));
         };
         let actor_type = user.actor_type().to_string();
         let actor_id = user.actor_id();
@@ -185,43 +186,43 @@ impl<U: Actor> CapabilityBus<U> {
                     ErrorCode::Forbidden,
                     format!("Capability \"{name}\" is not available on the {caller} surface."),
                 ),
-            );
+            )
+            .map_err(Unstored);
         }
 
-        let key = resolve_key(&mut input, idempotency_key)?;
+        let key = resolve_key(&mut input, idempotency_key).map_err(Unstored)?;
 
         let violations = entry.input_violations(&input);
         if !violations.is_empty() {
-            return Err(invalid(violations));
+            return Err(Unstored(invalid(violations)));
         }
 
         let prepared = match entry.handler.prepare(&cx, input).await {
             Ok(prepared) => prepared,
             // `prepare` answers `forbidden` only for an `authorize` deny.
             Err(failure) if failure.code == ErrorCode::Forbidden => {
-                return denied(&cx, &actor_type, &actor_id, failure);
+                return denied(&cx, &actor_type, &actor_id, failure).map_err(Unstored);
             }
-            Err(failure) => return Err(failure),
+            Err(failure) => return Err(Unstored(failure)),
         };
 
         let identity = match key {
             Some(key) if entry.mutates() => {
                 let identity = IdempotencyIdentity::new(&actor_type, &actor_id, name, key);
                 match self.store.claim(&identity, &prepared.hash).await {
-                    Ok(Claim::Claimed) => {
-                        *settled = true;
-                        Some(identity)
-                    }
+                    Ok(Claim::Claimed) => Some(identity),
                     Ok(Claim::Lost(row)) => {
-                        let outcome = replay(row, &prepared.hash, identity.key())?;
-                        *settled = true;
+                        let outcome =
+                            replay(row, &prepared.hash, identity.key()).map_err(Unstored)?;
                         audit(&cx, &actor_type, &actor_id, &outcome, true);
-                        return outcome.map(|data| Invoked {
-                            data,
-                            idempotent_replay: true,
-                        });
+                        return outcome
+                            .map(|data| Invoked {
+                                data,
+                                idempotent_replay: true,
+                            })
+                            .map_err(Stored);
                     }
-                    Err(error) => return Err(internal(error)),
+                    Err(error) => return Err(Unstored(internal(error))),
                 }
             }
             _ => None,
@@ -249,13 +250,18 @@ impl<U: Actor> CapabilityBus<U> {
             && let Err(failure) = &mut outcome
             && failure.code == ErrorCode::Internal
         {
-            failure.message = match identity {
+            failure.message = match &identity {
                 Some(_) => STORED_INTERNAL_MESSAGE,
                 None => RUN_INTERNAL_MESSAGE,
             }
             .to_string();
         }
 
+        // A claimed key holds whatever this call answers.
+        let held: fn(Failure) -> InvokeError = match &identity {
+            Some(_) => Stored,
+            None => Unstored,
+        };
         if let Some(identity) = identity {
             let stored = match &outcome {
                 Ok(data) => StoredOutcome::Success(data.clone()),
@@ -278,10 +284,29 @@ impl<U: Actor> CapabilityBus<U> {
         }
 
         audit(&cx, &actor_type, &actor_id, &outcome, false);
-        outcome.map(|data| Invoked {
-            data,
-            idempotent_replay: false,
-        })
+        outcome
+            .map(|data| Invoked {
+                data,
+                idempotent_replay: false,
+            })
+            .map_err(held)
+    }
+}
+
+/// A failed invocation, by whether the failure is held under the call's idempotency key.
+pub(crate) enum InvokeError {
+    /// Held under the key: the call claimed the key, so its outcome is stored, or it replayed a
+    /// stored one. A retry with the same key only replays it.
+    Stored(Failure),
+    /// Not held under any key. A retry runs the pipeline again.
+    Unstored(Failure),
+}
+
+impl InvokeError {
+    fn into_failure(self) -> Failure {
+        match self {
+            Self::Stored(failure) | Self::Unstored(failure) => failure,
+        }
     }
 }
 
