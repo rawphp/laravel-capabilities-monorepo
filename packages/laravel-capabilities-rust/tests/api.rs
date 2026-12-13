@@ -573,3 +573,36 @@ async fn a_failing_token_store_is_internal_not_unauthenticated() {
     assert_eq!(response.body["meta"]["caller"], Value::Null);
     assert_eq!(h.probe.total_runs(), 0);
 }
+
+/// A token store whose every token resolves to user 1 as one fixed caller.
+struct FixedCaller(Caller);
+
+impl TokenResolver<User> for FixedCaller {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ResolvedToken<User>>, StoreError>> {
+        Box::pin(async move { Ok(Some((user(1), self.0))) })
+    }
+}
+
+#[tokio::test]
+async fn only_a_cli_or_http_caller_works_on_the_http_api() {
+    let h = harness();
+    for (caller, status) in [
+        (Caller::Cli, 200),
+        (Caller::Http, 200),
+        (Caller::Web, 401),
+        (Caller::Artisan, 401),
+    ] {
+        let api = Api::new(h.bus.clone(), Arc::new(FixedCaller(caller)));
+        let response = api
+            .handle(ApiRequest::new("GET", "/capabilities/health").with_bearer("any"))
+            .await;
+        assert_eq!(response.status, status, "{caller}");
+        if status == 401 {
+            assert_eq!(response.body["error"]["code"], "unauthenticated");
+        }
+    }
+    assert_eq!(h.probe.total_runs(), 0);
+}

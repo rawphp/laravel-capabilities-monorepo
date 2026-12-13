@@ -13,8 +13,8 @@ use laravel::testing::{MakesConsoleRequests, MakesHttpRequests, TestResponse};
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::sql::{Db, Dialect, SqlValue, UserLoader};
 use laravel_capabilities::{
-    BootError, CapabilitiesConfig, CapabilitiesServiceProvider, InMemoryTokenResolver,
-    RegistryBuilder, RegistryConfig, TokenResolver, hash_token,
+    BootError, BoxFuture, CapabilitiesConfig, CapabilitiesServiceProvider, InMemoryTokenResolver,
+    RegistryBuilder, RegistryConfig, ResolvedToken, StoreError, TokenResolver, hash_token,
 };
 use serde_json::{Value, json};
 
@@ -106,6 +106,62 @@ impl Capability<User> for Mcp {
     }
 }
 
+/// On `mcp`, with an input that is not an object: no MCP tool can take it.
+struct McpNoInput;
+
+impl Capability<User> for McpNoInput {
+    const NAME: &'static str = "mcp-no-input";
+    const DESCRIPTION: &'static str = "Read-only. Takes no input.";
+    type Input = ();
+    type Output = CountOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::MCP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &()) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(&self, _cx: &Invocation<User>, _input: ()) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
+/// On `mcp`, with an output that is a list, not an object.
+struct McpNames;
+
+impl Capability<User> for McpNames {
+    const NAME: &'static str = "mcp-names";
+    const DESCRIPTION: &'static str = "Read-only. Returns its input name twice.";
+    type Input = NameInput;
+    type Output = Vec<String>;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::MCP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: NameInput,
+    ) -> Result<Vec<String>, DomainError> {
+        Ok(vec![input.name.clone(), input.name])
+    }
+}
+
 /// One token per caller, for user 1.
 struct Tokens {
     mcp: String,
@@ -139,6 +195,16 @@ fn app(env: &[(&str, &str)]) -> (Application, Arc<Probe>, Tokens) {
         })
         .create();
     (app, probe, tokens)
+}
+
+/// An app with `provider` on the default env.
+fn boot(provider: CapabilitiesServiceProvider<User>) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(provider);
+        })
+        .create()
 }
 
 async fn rpc(app: &Application, token: &str, message: Value) -> TestResponse {
@@ -385,6 +451,78 @@ async fn get_and_delete_on_mcp_answer_405_and_never_describe() {
 }
 
 #[tokio::test]
+async fn the_mcp_server_reads_the_bearer_header_as_the_http_api_does() {
+    let (app, _, tokens) = app(&[]);
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    for header in [
+        format!("bearer {}", tokens.mcp),
+        format!("BEARER {}", tokens.mcp),
+        format!("Bearer   {}  ", tokens.mcp),
+        format!("Bearer\t{}", tokens.mcp),
+    ] {
+        let response = app
+            .post(MCP)
+            .header("authorization", &header)
+            .json(ping.clone())
+            .await;
+        assert_eq!(response.status(), 200, "{header:?}: {}", response.text());
+    }
+    for header in [
+        "Bearer".to_string(),
+        "Bearer   ".to_string(),
+        format!("Basic {}", tokens.mcp),
+        tokens.mcp.clone(),
+    ] {
+        let response = app
+            .post(MCP)
+            .header("authorization", &header)
+            .json(ping.clone())
+            .await;
+        assert_eq!(response.status(), 401, "{header:?}: {}", response.text());
+    }
+}
+
+/// A token store that is down: every lookup fails.
+struct DownTokens;
+
+impl TokenResolver<User> for DownTokens {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ResolvedToken<User>>, StoreError>> {
+        Box::pin(async { Err(StoreError::new("db down")) })
+    }
+}
+
+#[tokio::test]
+async fn a_failing_token_store_at_mcp_is_internal_and_reaches_no_json_rpc() {
+    let probe = Arc::new(Probe::default());
+    let app = boot(
+        CapabilitiesServiceProvider::<User>::new()
+            .add(McpCount(probe.clone()))
+            .tokens(Arc::new(DownTokens)),
+    );
+    let response = rpc(
+        &app,
+        "any",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "mcp-count", "arguments": { "name": "a" } }
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 500);
+    let body = response.json();
+    assert_eq!(body["error"]["code"], "internal", "{body}");
+    assert!(
+        !body.to_string().contains("db down"),
+        "store details stay in the log: {body}"
+    );
+    assert!(body.get("jsonrpc").is_none(), "{body}");
+    assert_eq!(probe.total_runs(), 0);
+}
+
+#[tokio::test]
 async fn initialize_echoes_a_supported_protocol_version_and_names_the_server() {
     let (app, _, tokens) = app(&[]);
     for (asked, answered) in [
@@ -422,7 +560,7 @@ async fn ping_answers_an_empty_result() {
 
 #[tokio::test]
 async fn a_notification_or_a_response_is_accepted_with_no_body() {
-    let (app, _, tokens) = app(&[]);
+    let (app, probe, tokens) = app(&[]);
     for message in [
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {} }),
@@ -432,6 +570,15 @@ async fn a_notification_or_a_response_is_accepted_with_no_body() {
         assert_eq!(response.status(), 202, "{message}");
         assert_eq!(response.text(), "", "{message}");
     }
+    // A tools/call with no id is a notification: accepted, and the tool never runs.
+    let unanswered = json!({
+        "jsonrpc": "2.0", "method": "tools/call",
+        "params": { "name": "mcp-count", "arguments": { "name": "a" } }
+    });
+    let response = rpc(&app, &tokens.mcp, unanswered).await;
+    assert_eq!(response.status(), 202);
+    assert_eq!(response.text(), "");
+    assert_eq!(probe.runs("mcp-count"), 0);
 }
 
 #[tokio::test]
@@ -703,4 +850,37 @@ async fn without_the_mcp_surface_there_is_no_mcp_server() {
 /// An app with only `artisan` on: neither the nine routes nor the MCP server.
 fn app_without_mcp_surface() -> (Application, Arc<Probe>, Tokens) {
     app(&[("CAPABILITIES_SURFACES", "artisan")])
+}
+
+#[tokio::test]
+async fn a_capability_whose_input_is_not_an_object_is_no_tool() {
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(McpNoInput)
+        .add(McpNames);
+    let tokens = provider.in_memory_tokens();
+    let token = tokens.issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let answer = result(&app, &token, json!(1), "tools/list", json!({})).await;
+    let tools = answer["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["mcp-names"], "{answer}");
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn an_output_that_is_not_an_object_is_text_alone() {
+    let provider = CapabilitiesServiceProvider::<User>::new().add(McpNames);
+    let tokens = provider.in_memory_tokens();
+    let token = tokens.issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let answer = call(&app, &token, "mcp-names", json!({ "name": "a" })).await;
+    assert_eq!(answer["isError"], false, "{answer}");
+    assert!(answer.get("structuredContent").is_none(), "{answer}");
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!(["a", "a"])
+    );
 }
