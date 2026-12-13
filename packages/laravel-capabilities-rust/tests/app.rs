@@ -328,13 +328,22 @@ async fn capabilities_token_two_issues_print_two_different_tokens() {
 #[tokio::test]
 async fn capabilities_token_rejects_a_caller_other_than_cli_or_http() {
     let (app, _, db, _) = sql_app(Dialect::Sqlite);
-    for caller in ["artisan", "web", "mcp"] {
+    let mut callers = vec!["artisan", "web"];
+    if !cfg!(feature = "mcp") {
+        callers.push("mcp");
+    }
+    let named = if cfg!(feature = "mcp") {
+        "cli, http or mcp"
+    } else {
+        "cli or http"
+    };
+    for caller in callers {
         let result = app
             .command(&format!("capabilities:token 1 --name=x --caller={caller}"))
             .await;
         result
             .assert_failed()
-            .assert_error_output_contains("cli or http")
+            .assert_error_output_contains(named)
             .assert_output_missing(caller);
     }
     assert!(db.sent().is_empty());

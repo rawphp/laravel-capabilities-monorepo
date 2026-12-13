@@ -69,8 +69,8 @@ Laravel for Rust apps install it from crates.io (`cargo add laravel-capabilities
 
 | | |
 |---|---|
-| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; token table and token command; in-process invoke |
-| **Is not** | A port of the PHP core; an LLM client or MCP server; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
+| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; an MCP server (feature `mcp`); token table and token command; in-process invoke |
+| **Is not** | A port of the PHP core; an LLM client; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
 
 ### Family is not (umbrella non-goals)
 

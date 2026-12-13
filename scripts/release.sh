@@ -61,10 +61,10 @@
 #   Rust, in packages/laravel-capabilities-rust (the CI Rust job's commands, in order):
 #   6. cargo fmt --check
 #   7. cargo clippy --all-targets -- -D warnings
-#      cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+#      cargo clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
 #   8. cargo test
-#      cargo test --features mysql,postgres,sqlite
-#   9. cargo llvm-cov --features mysql,postgres,sqlite
+#      cargo test --features mysql,postgres,sqlite,mcp
+#   9. cargo llvm-cov --features mysql,postgres,sqlite,mcp
 #        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 #      (coverage floor; the allowlist holds the one file CI excludes)
 #  10. cargo publish --dry-run --locked   (crates.io package check; release.sh only, not
@@ -125,10 +125,10 @@ Quality gates (every real release; skip flags are dry-run only):
   Rust, in packages/laravel-capabilities-rust (same as the CI Rust job):
   6. cargo fmt --check
   7. cargo clippy --all-targets -- -D warnings
-     cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+     cargo clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
   8. cargo test
-     cargo test --features mysql,postgres,sqlite
-  9. cargo llvm-cov --features mysql,postgres,sqlite
+     cargo test --features mysql,postgres,sqlite,mcp
+  9. cargo llvm-cov --features mysql,postgres,sqlite,mcp
        --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
      (needs the rustc the CI Rust job pins in .github/workflows/tests.yml,
       cargo-llvm-cov + the llvm-tools-preview rustup component)
@@ -522,7 +522,7 @@ else
   printf '    - cli: SKIPPED (--skip-cli, dry-run only)\n'
 fi
 if [[ "$SKIP_RUST" -eq 0 ]]; then
-  printf '    - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95\n'
+  printf '    - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite,mcp) + llvm-cov --features mysql,postgres,sqlite,mcp --fail-under-lines 95\n'
 else
   printf '    - rust: SKIPPED (--skip-rust, dry-run only)\n'
 fi
@@ -718,7 +718,7 @@ run_cli_gates() {
 }
 
 run_rust_gates() {
-  log "Rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov"
+  log "Rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite,mcp) + llvm-cov"
   # The Rust job in .github/workflows/tests.yml, command for command and in order.
   # COVERAGE_ALLOWLIST holds exactly one file: the adapter that implements the
   # crate's Db trait on Laravel for Rust's database layer.
@@ -727,10 +727,10 @@ run_rust_gates() {
     COVERAGE_ALLOWLIST='src/laravel_db\.rs'
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
-    cargo clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+    cargo clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
     cargo test
-    cargo test --features mysql,postgres,sqlite
-    cargo llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
+    cargo test --features mysql,postgres,sqlite,mcp
+    cargo llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
   )
 }
 
@@ -812,7 +812,7 @@ MESSAGE="Release $NEW_TAG
 Quality gates:
   - php: composer format:test + analyse + test (Pint, PHPStan, Pest core + messaging + AI)
   - cli: gofmt -l + composer test:cli (go test ./...)
-  - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite) + llvm-cov --features mysql,postgres,sqlite --fail-under-lines 95
+  - rust: cargo fmt --check + clippy + test (each plain and --features mysql,postgres,sqlite,mcp) + llvm-cov --features mysql,postgres,sqlite,mcp --fail-under-lines 95
   - crates.io: cargo publish --dry-run --locked
 Commit: $HEAD_SHA
 

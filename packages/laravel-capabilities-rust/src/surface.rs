@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::error::BootError;
 
-/// A set of surfaces: `web`, `http`, `cli` and `artisan`.
+/// A set of surfaces: `web`, `http`, `cli` and `artisan`, and `mcp` with the `mcp` feature.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Surfaces(u8);
 
@@ -21,17 +21,29 @@ impl Surfaces {
     pub const CLI: Surfaces = Surfaces(2);
     /// The `artisan` surface: the in-server console command.
     pub const ARTISAN: Surfaces = Surfaces(4);
+    /// The `mcp` surface: the MCP server at `POST {prefix}/mcp`, with a token whose row says
+    /// `mcp`.
+    #[cfg(feature = "mcp")]
+    pub const MCP: Surfaces = Surfaces(16);
 
-    const NAMED: [(Surfaces, &'static str); 4] = [
+    const NAMED: &'static [(Surfaces, &'static str)] = &[
         (Surfaces::WEB, "web"),
         (Surfaces::HTTP, "http"),
         (Surfaces::CLI, "cli"),
         (Surfaces::ARTISAN, "artisan"),
+        #[cfg(feature = "mcp")]
+        (Surfaces::MCP, "mcp"),
     ];
 
     /// Every surface this crate compiles.
     pub const fn all() -> Self {
-        Surfaces(Surfaces::WEB.0 | Surfaces::HTTP.0 | Surfaces::CLI.0 | Surfaces::ARTISAN.0)
+        let mut bits = 0;
+        let mut i = 0;
+        while i < Self::NAMED.len() {
+            bits |= Self::NAMED[i].0.0;
+            i += 1;
+        }
+        Surfaces(bits)
     }
 
     /// No surface.
@@ -58,7 +70,7 @@ impl Surfaces {
         self.contains(caller.surface())
     }
 
-    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`.
+    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`, then `mcp`.
     pub fn names(self) -> Vec<&'static str> {
         Self::NAMED
             .iter()
@@ -94,7 +106,8 @@ impl Surfaces {
     }
 }
 
-/// Every surface name in wire order, as prose: `web, http, cli and artisan`.
+/// Every surface name in wire order, as prose: `web, http, cli and artisan`, or
+/// `web, http, cli, artisan and mcp` with the `mcp` feature.
 pub(crate) fn known_surfaces() -> String {
     let mut names = Surfaces::all().names();
     let last = names.pop().unwrap_or_default();
@@ -144,6 +157,9 @@ pub enum Caller {
     Cli,
     /// The in-server console command.
     Artisan,
+    /// The MCP server: a token whose row says `mcp`.
+    #[cfg(feature = "mcp")]
+    Mcp,
 }
 
 impl Caller {
@@ -153,6 +169,8 @@ impl Caller {
             Caller::Http => "http",
             Caller::Cli => "cli",
             Caller::Artisan => "artisan",
+            #[cfg(feature = "mcp")]
+            Caller::Mcp => "mcp",
         }
     }
 
@@ -163,15 +181,27 @@ impl Caller {
             Caller::Http => Surfaces::HTTP,
             Caller::Cli => Surfaces::CLI,
             Caller::Artisan => Surfaces::ARTISAN,
+            #[cfg(feature = "mcp")]
+            Caller::Mcp => Surfaces::MCP,
         }
     }
 
-    /// The caller a token row names. Only `cli` and `http` come from a token; any other value,
-    /// `web` included, fails closed.
+    /// The token callers this build accepts, as prose: `cli or http`, or `cli, http or mcp` with
+    /// the `mcp` feature.
+    pub(crate) const TOKEN_CALLERS: &'static str = if cfg!(feature = "mcp") {
+        "cli, http or mcp"
+    } else {
+        "cli or http"
+    };
+
+    /// The caller a token row names. Only `cli` and `http` come from a token, and `mcp` with the
+    /// `mcp` feature; any other value, `web` included, fails closed.
     pub fn from_token_value(value: &str) -> Option<Caller> {
         match value {
             "cli" => Some(Caller::Cli),
             "http" => Some(Caller::Http),
+            #[cfg(feature = "mcp")]
+            "mcp" => Some(Caller::Mcp),
             _ => None,
         }
     }

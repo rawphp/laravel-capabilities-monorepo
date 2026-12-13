@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::auth::{ResolvedToken, TokenResolver};
+use crate::auth::{ResolvedToken, TokenResolver, bearer};
 use crate::bus::{CapabilityBus, Invoked};
 use crate::capability::{Actor, internal};
 use crate::error::{ErrorCode, Failure, Violation};
@@ -126,8 +126,9 @@ impl<U: Actor> Api<U> {
     }
 
     /// The bearer token's user and caller, or the answer to a request that does not reach a
-    /// route: a path outside the prefix, an auth stub, or a missing or bad token. Resolves the
-    /// token once; [`answer`](Self::answer) then serves the request with what it returned.
+    /// route: a path outside the prefix, an auth stub, or a missing or bad token (an `mcp` token
+    /// included). Resolves the token once; [`answer`](Self::answer) then serves the request with
+    /// what it returned.
     pub(crate) async fn authorize(
         &self,
         request: &ApiRequest,
@@ -144,8 +145,8 @@ impl<U: Actor> Api<U> {
             return Err(failure(not_found(AUTH_STUB_MESSAGE), &meta));
         }
         match self.authenticate(request).await {
-            Ok(Some(found)) => Ok(found),
-            Ok(None) => Err(failure(
+            Ok(Some(found)) if works_here(found.1) => Ok(found),
+            Ok(_) => Err(failure(
                 Failure::new(ErrorCode::Unauthenticated, "Authentication required."),
                 &meta,
             )),
@@ -250,18 +251,17 @@ impl<U: Actor> Api<U> {
         &self,
         request: &ApiRequest,
     ) -> Result<Option<ResolvedToken<U>>, Failure> {
-        let Some(header) = request.header("authorization") else {
+        let Some(token) = request.header("authorization").and_then(bearer) else {
             return Ok(None);
         };
-        let Some((scheme, token)) = header.trim().split_once(char::is_whitespace) else {
-            return Ok(None);
-        };
-        let token = token.trim();
-        if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
-            return Ok(None);
-        }
         self.tokens.resolve(token).await.map_err(internal)
     }
+}
+
+/// Whether a token whose row names `caller` works on this API: only `cli` and `http` do. Any
+/// other caller a resolver returns, `mcp` included, is answered as an unknown token.
+fn works_here(caller: Caller) -> bool {
+    matches!(caller, Caller::Cli | Caller::Http)
 }
 
 fn segments(path: &str) -> Vec<String> {

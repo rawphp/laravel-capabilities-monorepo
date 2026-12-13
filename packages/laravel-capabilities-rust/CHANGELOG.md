@@ -29,16 +29,33 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   An unkeyed caller, whose outcome is not stored, gets "The request could not be completed and
   may have partly run. Check before retrying." A read-only capability wrote nothing, so its
   callers get "The request could not be completed. Retry later."
+- **MCP server** (Cargo feature `mcp`): `Surfaces::MCP`, `Caller::Mcp` (wire name `mcp`) and
+  `POST {prefix}/mcp` in the `api` group, registered when the `mcp` surface is on, even with
+  `http` and `cli` off. Stateless JSON-RPC 2.0 over Streamable HTTP, written by hand with no MCP
+  SDK: `initialize` (protocol `2025-03-26` or `2025-06-18`), `notifications/initialized`,
+  `ping`, `tools/list` and `tools/call`. Tools are the capabilities the `mcp` surface allows; a
+  mutating one's `inputSchema` gains an optional `idempotency_key`. A failed call is an
+  `isError` tool result holding `{code, message, violations}`. Only a token whose caller is `mcp`
+  authenticates there (`capabilities:token --caller=mcp`), and the HTTP API answers an `mcp`
+  token `unauthenticated` on every route. `GET` and `DELETE` on the endpoint answer 405.
+  The default `surfaces()` and the default `CAPABILITIES_SURFACES` include `mcp` with the
+  feature, so turning it on makes every capability that keeps those defaults an MCP tool. Boot
+  logs one warning naming each capability, read-only or not, that is a tool only for that
+  reason.
 
 ### Changed
 
+- **Breaking:** `mcp` is a reserved capability name, with or without the `mcp` feature: a
+  capability named `mcp` now fails boot with `BootError::ReservedName`.
 - **Breaking:** `Caller` is `#[non_exhaustive]`. A `match` on it outside the crate needs a
   wildcard arm.
 - **Breaking:** the default of `CAPABILITIES_SURFACES` and `RegistryConfig::surfaces` is every
-  surface the crate compiles (`web,http,cli,artisan`), so `web` is on unless the env narrows it.
+  surface the crate compiles (`web,http,cli,artisan`, plus `mcp` with the `mcp` feature), so
+  `web` is on unless the env narrows it.
   A set value can only narrow that set; an unknown name still fails boot.
 - The boot error for an unknown surface lists the known surfaces: `unknown surface "ftp" in
-  config; known surfaces are web, http, cli and artisan`.
+  config; known surfaces are web, http, cli and artisan`, or `web, http, cli, artisan and mcp`
+  with the `mcp` feature.
 - `capabilities:list` shows `web` among a capability's effective surfaces, and so does the
   `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`),
   first, although no token can call `web`. Treat that array as an open set of names. The

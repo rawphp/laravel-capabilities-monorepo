@@ -17,7 +17,9 @@ use crate::surface::Caller;
 pub type ResolvedToken<U> = (Arc<U>, Caller);
 
 /// Turns a bearer token into the user it belongs to and the caller its row names. `Ok(None)`
-/// is an unknown, revoked or expired token, or a row whose caller is not `cli` or `http`.
+/// is an unknown, revoked or expired token, or a row whose caller is not `cli` or `http` (or
+/// `mcp` with the `mcp` feature). Which transport a resolved caller may use is the caller's
+/// check: the HTTP API refuses an `mcp` token and the MCP server anything else.
 ///
 /// `resolve` must be a read with no side effects. Every request resolves its token once; the HTTP
 /// invoke route does so before it reads the body.
@@ -26,6 +28,15 @@ pub trait TokenResolver<U>: Send + Sync {
         &'a self,
         token: &'a str,
     ) -> BoxFuture<'a, Result<Option<ResolvedToken<U>>, StoreError>>;
+}
+
+/// The token in an `Authorization` header: the `Bearer` scheme in any case, whitespace, then
+/// the token, trimmed. `None` for another scheme or an empty token. The HTTP API and the MCP
+/// server both read the header with it.
+pub(crate) fn bearer(header: &str) -> Option<&str> {
+    let (scheme, token) = header.trim().split_once(char::is_whitespace)?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
 /// SHA-256 hex of a token, the form a token store keeps.

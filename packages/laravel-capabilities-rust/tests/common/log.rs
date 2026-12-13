@@ -1,4 +1,4 @@
-//! A per-thread record of the `tracing` events tests assert on: every error-level event and
+//! A per-thread record of the `tracing` events tests assert on: every warning, every error and
 //! every audit line, with its fields as text.
 
 use std::cell::RefCell;
@@ -48,6 +48,14 @@ impl Log {
         Self::all()
             .into_iter()
             .filter(|line| line.level == tracing::Level::ERROR)
+            .collect()
+    }
+
+    /// The warn-level lines this thread has written so far.
+    pub fn warnings() -> Vec<Line> {
+        Self::all()
+            .into_iter()
+            .filter(|line| line.level == tracing::Level::WARN)
             .collect()
     }
 
@@ -101,7 +109,7 @@ impl tracing::Subscriber for Log {
 
     fn event(&self, event: &tracing::Event<'_>) {
         let metadata = event.metadata();
-        if *metadata.level() == tracing::Level::ERROR || metadata.target() == AUDIT {
+        if *metadata.level() <= tracing::Level::WARN || metadata.target() == AUDIT {
             let mut fields = Fields::default();
             event.record(&mut fields);
             LINES.with(|lines| {

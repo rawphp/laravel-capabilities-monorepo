@@ -18,6 +18,8 @@ use crate::console::{
 };
 use crate::error::BootError;
 use crate::idempotency::{IdempotencyStore, InMemoryIdempotencyStore};
+#[cfg(feature = "mcp")]
+use crate::mcp::McpServer;
 use crate::registry::{Registry, RegistryBuilder, RegistryConfig};
 use crate::sql::{Db, SqlIdempotencyStore, SqlTokenResolver, UserLoader};
 
@@ -25,7 +27,8 @@ use crate::sql::{Db, SqlIdempotencyStore, SqlTokenResolver, UserLoader};
 ///
 /// `add` is the one registration path. The app passes the provider to
 /// `Application::with_providers`; its `register` hook adds the nine routes to the `api` group
-/// when the `http` or `cli` surface is on, and its `boot` hook fails on a bad config or
+/// when the `http` or `cli` surface is on, and with the `mcp` feature the MCP endpoint
+/// `POST {prefix}/mcp` when the `mcp` surface is on; its `boot` hook fails on a bad config or
 /// capability. Idempotency rows live in this process's memory unless the app passes its own
 /// store, and `mount` logs a warning when it does not (the warning is about idempotency only;
 /// the token commands and `capabilities:run` also need [`sql`](Self::sql)): a retry that reaches another server or a
@@ -129,14 +132,22 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             .tokens
             .clone()
             .unwrap_or_else(|| self.memory_tokens.clone());
+        #[cfg(feature = "mcp")]
+        crate::mcp::warn_default_tools(&registry);
         let bus = CapabilityBus::new(registry, store.clone());
         let prefix = bridge::normalize_prefix(&config.prefix);
+        #[cfg(feature = "mcp")]
+        let mcp = surfaces
+            .contains(crate::surface::Surfaces::MCP)
+            .then(|| McpServer::new(bus.clone(), tokens.clone(), &prefix));
         let api = Arc::new(Api::new(bus.clone(), tokens).with_prefix(&prefix));
         Ok(Mount {
             routes: bridge::routes(&prefix, surfaces),
             api,
             bus,
             store,
+            #[cfg(feature = "mcp")]
+            mcp,
         })
     }
 
@@ -200,6 +211,9 @@ pub struct Mount<U> {
     api: Arc<Api<U>>,
     bus: CapabilityBus<U>,
     store: Arc<dyn IdempotencyStore>,
+    /// The MCP endpoint, when the `mcp` surface is on.
+    #[cfg(feature = "mcp")]
+    mcp: Option<McpServer<U>>,
 }
 
 impl<U: Actor> Mount<U> {
@@ -218,15 +232,28 @@ impl<U: Actor> Mount<U> {
         &self.bus
     }
 
-    /// Add the routes to `router`.
+    /// Add the routes, and the MCP endpoint when there is one, to `router`.
     fn register(&self, router: &mut Router) {
         bridge::register(router, &self.api, &self.routes);
+        #[cfg(feature = "mcp")]
+        if let Some(mcp) = &self.mcp {
+            mcp.register(router);
+        }
     }
 
-    /// Add a route file to the `api` group that registers the routes; none when there are no
-    /// routes.
+    /// Whether there is anything to route: the routes, or the MCP endpoint.
+    fn serves_anything(&self) -> bool {
+        #[cfg(feature = "mcp")]
+        if self.mcp.is_some() {
+            return true;
+        }
+        !self.routes.is_empty()
+    }
+
+    /// Add a route file to the `api` group that registers the routes and the MCP endpoint; none
+    /// when there is neither.
     fn add_routes(self, routing: &mut Routing) {
-        if !self.routes.is_empty() {
+        if self.serves_anything() {
             routing.api(move |router| self.register(router));
         }
     }
