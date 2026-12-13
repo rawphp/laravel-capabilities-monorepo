@@ -286,9 +286,9 @@ async fn on_the_default_config_list_and_describe_show_web_first_among_the_effect
             .clone()
     };
     let every = if cfg!(feature = "mcp") {
-        json!(["web", "http", "cli", "artisan", "mcp"])
+        json!(["web", "http", "cli", "artisan", "job", "mcp"])
     } else {
-        json!(["web", "http", "cli", "artisan"])
+        json!(["web", "http", "cli", "artisan", "job"])
     };
     assert_eq!(
         row("everywhere")["surfaces"],

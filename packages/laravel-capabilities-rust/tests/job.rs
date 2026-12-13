@@ -1,0 +1,546 @@
+//! RS-020 without an app: `CapabilityBus::dispatch` queues a `CapabilityJob` through the bus's
+//! job queue, and the job, run against the invoker the provider registers, invokes the bus as
+//! `Caller::Job` with the key it was dispatched with.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::fake_db::FakeUsers;
+use common::log::Log;
+use common::{
+    CountOutput, NameInput, Probe, RefHttpOnly, User, create_body, harness_with,
+};
+use laravel_capabilities::prelude::*;
+use laravel_capabilities::sql::UserLoader;
+use laravel_capabilities::{
+    BoxFuture, CapabilityBus, CapabilityJob, Claim, ErrorCode, IdempotencyIdentity,
+    IdempotencyStore, JobError, JobInvoker, JobQueue, RegistryBuilder, RegistryConfig, StoreError,
+};
+use serde_json::{Value, json};
+
+/// Records each `authorize` call's caller.
+#[derive(Default)]
+struct Seen {
+    callers: Mutex<Vec<Caller>>,
+}
+
+impl Seen {
+    fn callers(&self) -> Vec<Caller> {
+        self.callers.lock().unwrap().clone()
+    }
+}
+
+/// Mutating, on every surface: counts its runs and records who authorized it.
+struct JobCount(Arc<Probe>, Arc<Seen>);
+
+impl Capability<User> for JobCount {
+    const NAME: &'static str = "job-count";
+    const DESCRIPTION: &'static str = "Mutating. Every surface.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        self.1.callers.lock().unwrap().push(cx.caller());
+        (!self.0.denies(Self::NAME)).into()
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
+/// Read-only, on every surface.
+struct JobEcho(Arc<Probe>);
+
+impl Capability<User> for JobEcho {
+    const NAME: &'static str = "job-echo";
+    const DESCRIPTION: &'static str = "Read-only. Every surface.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
+/// Mutating, on every surface: `run` fails with `internal`, which is retryable.
+struct JobBroken(Arc<Probe>);
+
+impl Capability<User> for JobBroken {
+    const NAME: &'static str = "job-broken";
+    const DESCRIPTION: &'static str = "Mutating. run fails with internal.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Err(DomainError::internal("the ledger is down"))
+    }
+}
+
+/// Mutating, on every surface: `run` fails with `domain_error`, which is not retryable.
+struct JobRefused(Arc<Probe>);
+
+impl Capability<User> for JobRefused {
+    const NAME: &'static str = "job-refused";
+    const DESCRIPTION: &'static str = "Mutating. run fails with domain_error.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Err(DomainError::new("The order is closed."))
+    }
+}
+
+/// The queue `dispatch` pushes to: keeps every job, or refuses them all.
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<Vec<CapabilityJob>>,
+    refuse: bool,
+}
+
+impl Queue {
+    fn refusing() -> Arc<Self> {
+        Arc::new(Self {
+            refuse: true,
+            ..Self::default()
+        })
+    }
+
+    fn jobs(&self) -> Vec<CapabilityJob> {
+        self.jobs.lock().unwrap().clone()
+    }
+
+    fn only(&self) -> CapabilityJob {
+        let jobs = self.jobs();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        jobs[0].clone()
+    }
+}
+
+impl JobQueue for Queue {
+    fn push(&self, job: CapabilityJob) -> BoxFuture<'_, Result<(), StoreError>> {
+        let pushed = if self.refuse {
+            Err(StoreError::new("the jobs table is gone"))
+        } else {
+            self.jobs.lock().unwrap().push(job);
+            Ok(())
+        };
+        Box::pin(async move { pushed })
+    }
+}
+
+struct Setup {
+    bus: CapabilityBus<User>,
+    probe: Arc<Probe>,
+    seen: Arc<Seen>,
+    queue: Arc<Queue>,
+    store: Arc<laravel_capabilities::InMemoryIdempotencyStore>,
+    users: Arc<FakeUsers>,
+    invoker: Arc<dyn JobInvoker>,
+}
+
+/// A bus on every surface with a job queue, and the invoker on it that finds users 1 and 2.
+fn setup() -> Setup {
+    setup_with(&RegistryConfig::default())
+}
+
+fn setup_with(config: &RegistryConfig) -> Setup {
+    let probe = Arc::new(Probe::default());
+    let seen = Arc::new(Seen::default());
+    let builder = RegistryBuilder::new()
+        .add(JobCount(probe.clone(), seen.clone()))
+        .add(JobEcho(probe.clone()))
+        .add(JobBroken(probe.clone()))
+        .add(RefHttpOnly(probe.clone()))
+        .add(JobRefused(probe.clone()));
+    let h = harness_with(builder, config, probe.clone());
+    let queue = Arc::new(Queue::default());
+    let bus = h.bus.with_jobs(queue.clone());
+    let users = FakeUsers::with(&[1, 2]);
+    let invoker = bus.job_invoker(users.clone() as Arc<dyn UserLoader<User>>);
+    Setup {
+        bus,
+        probe,
+        seen,
+        queue,
+        store: h.store,
+        users,
+        invoker,
+    }
+}
+
+fn name() -> Value {
+    json!({ "name": "Ada" })
+}
+
+fn job(capability: &str, user_id: &str, key: Option<&str>) -> CapabilityJob {
+    CapabilityJob {
+        capability: capability.to_string(),
+        user_id: user_id.to_string(),
+        input: name(),
+        idempotency_key: key.map(str::to_string),
+    }
+}
+
+fn failure(error: JobError) -> laravel_capabilities::Failure {
+    match error {
+        JobError::Failed(failure) => failure,
+        other => panic!("expected a bus failure, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn dispatch_queues_the_job_and_running_it_invokes_the_bus_as_job() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), Some("order-1"))
+        .await
+        .unwrap();
+    assert_eq!(key.as_deref(), Some("order-1"));
+    let queued = s.queue.only();
+    assert_eq!(queued.capability, "job-count");
+    assert_eq!(queued.user_id, "1");
+    assert_eq!(queued.input, name());
+    assert_eq!(queued.idempotency_key.as_deref(), Some("order-1"));
+    assert_eq!(s.probe.runs("job-count"), 0, "dispatch does not run it");
+
+    queued.execute(&*s.invoker).await.unwrap();
+    assert_eq!(s.probe.runs("job-count"), 1);
+    assert_eq!(s.seen.callers(), [Caller::Job]);
+    assert_eq!(s.users.lookups(), ["1"]);
+    let audit = Log::audits().pop().expect("an audit line");
+    assert_eq!(audit.str_field("caller"), Some("job"));
+    assert_eq!(audit.str_field("capability"), Some("job-count"));
+    assert_eq!(audit.str_field("actor_id"), Some("1"));
+    assert_eq!(audit.str_field("result"), Some("success"));
+}
+
+#[tokio::test]
+async fn dispatch_does_not_authorize_and_the_run_does() {
+    let s = setup();
+    s.bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap();
+    assert!(s.seen.callers().is_empty(), "dispatch never authorizes");
+
+    // The permission is revoked between dispatch and run.
+    s.probe.deny("job-count");
+    let error = s.queue.only().execute(&*s.invoker).await.unwrap_err();
+    assert!(!error.retryable(), "{error:?}");
+    let failure = failure(error);
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(s.seen.callers(), [Caller::Job]);
+    assert_eq!(s.probe.runs("job-count"), 0);
+    assert_eq!(Log::audit_results().last().map(String::as_str), Some("forbidden"));
+}
+
+#[tokio::test]
+async fn dispatch_queues_a_capability_its_user_may_not_run_yet() {
+    let s = setup();
+    s.probe.deny("job-count");
+    assert!(
+        s.bus
+            .dispatch("job-count", &User { id: 1 }, name(), None)
+            .await
+            .is_ok()
+    );
+    assert_eq!(s.queue.jobs().len(), 1);
+}
+
+#[tokio::test]
+async fn dispatch_generates_a_key_for_a_mutating_capability_and_the_job_keeps_it() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap()
+        .expect("a generated key");
+    assert!(Uuid::parse_str(&key).is_ok(), "{key}");
+    assert_eq!(s.queue.only().idempotency_key.as_deref(), Some(key.as_str()));
+
+    s.bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap();
+    let jobs = s.queue.jobs();
+    assert_ne!(
+        jobs[0].idempotency_key, jobs[1].idempotency_key,
+        "each dispatch gets its own key"
+    );
+}
+
+#[tokio::test]
+async fn dispatch_treats_an_empty_key_as_none() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), Some(""))
+        .await
+        .unwrap()
+        .expect("a generated key");
+    assert!(Uuid::parse_str(&key).is_ok(), "{key}");
+}
+
+#[tokio::test]
+async fn dispatch_generates_no_key_for_a_read_only_capability() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch("job-echo", &User { id: 2 }, name(), None)
+        .await
+        .unwrap();
+    assert_eq!(key, None);
+    assert_eq!(s.queue.only().idempotency_key, None);
+    s.queue.only().execute(&*s.invoker).await.unwrap();
+    assert_eq!(s.probe.runs("job-echo"), 1);
+}
+
+#[tokio::test]
+async fn dispatch_rejects_a_bad_key_and_queues_nothing() {
+    let s = setup();
+    let failure = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), Some("no spaces"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
+    assert_eq!(failure.violations[0].field, "idempotency_key");
+    assert!(s.queue.jobs().is_empty());
+}
+
+#[tokio::test]
+async fn dispatch_of_an_unknown_capability_is_not_found_and_queues_nothing() {
+    let s = setup();
+    let failure = s
+        .bus
+        .dispatch("nope", &User { id: 1 }, name(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::NotFound);
+    assert!(s.queue.jobs().is_empty());
+}
+
+#[tokio::test]
+async fn dispatch_without_a_job_queue_is_not_configured() {
+    let probe = Arc::new(Probe::default());
+    let seen = Arc::new(Seen::default());
+    let h = harness_with(
+        RegistryBuilder::new().add(JobCount(probe.clone(), seen)),
+        &RegistryConfig::default(),
+        probe,
+    );
+    let failure = h
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::NotConfigured);
+    assert!(!failure.retryable);
+    assert!(
+        failure.message.contains("CapabilitiesServiceProvider::sql"),
+        "{}",
+        failure.message
+    );
+}
+
+#[tokio::test]
+async fn dispatch_answers_internal_when_the_queue_refuses_the_job() {
+    let probe = Arc::new(Probe::default());
+    let seen = Arc::new(Seen::default());
+    let h = harness_with(
+        RegistryBuilder::new().add(JobCount(probe.clone(), seen)),
+        &RegistryConfig::default(),
+        probe,
+    );
+    let bus = h.bus.with_jobs(Queue::refusing());
+    let failure = bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Internal);
+    assert!(failure.retryable);
+}
+
+#[tokio::test]
+async fn a_retried_job_keeps_its_key_and_runs_the_capability_once() {
+    let s = setup();
+    s.bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap();
+    let queued = s.queue.only();
+    queued.clone().execute(&*s.invoker).await.unwrap();
+    queued.execute(&*s.invoker).await.unwrap();
+    assert_eq!(s.probe.runs("job-count"), 1);
+    let audits = Log::audits();
+    let replay = audits.last().expect("an audit line");
+    assert_eq!(replay.str_field("caller"), Some("job"));
+    assert!(replay.text.contains("idempotent_replay=true"), "{}", replay.text);
+}
+
+#[tokio::test]
+async fn a_job_for_a_user_who_no_longer_exists_fails_without_retry() {
+    let s = setup();
+    let error = job("job-count", "99", Some("k-1"))
+        .execute(&*s.invoker)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, JobError::UnknownUser(id) if id == "99"), "{error:?}");
+    assert!(!error.retryable());
+    assert!(error.to_string().contains("99"), "{error}");
+    assert_eq!(s.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_job_whose_user_loader_fails_retries() {
+    let s = setup();
+    s.users.fail();
+    let error = job("job-count", "1", Some("k-1"))
+        .execute(&*s.invoker)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, JobError::Users(_)), "{error:?}");
+    assert!(error.retryable());
+    assert!(error.to_string().contains("the users table is gone"), "{error}");
+    assert_eq!(s.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_job_on_a_capability_narrowed_to_exclude_job_is_forbidden() {
+    let s = setup();
+    s.bus
+        .dispatch("ref-http-only", &User { id: 1 }, json!({ "name": "x" }), None)
+        .await
+        .unwrap();
+    let error = s.queue.only().execute(&*s.invoker).await.unwrap_err();
+    assert!(!error.retryable());
+    let failure = failure(error);
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert!(failure.message.contains("job surface"), "{}", failure.message);
+    assert_eq!(s.probe.runs("ref-http-only"), 0);
+}
+
+#[tokio::test]
+async fn a_job_with_the_job_surface_turned_off_globally_is_forbidden() {
+    let s = setup_with(&RegistryConfig {
+        surfaces: vec!["http".into(), "cli".into()],
+        ..RegistryConfig::default()
+    });
+    let error = job("job-count", "1", Some("k-1"))
+        .execute(&*s.invoker)
+        .await
+        .unwrap_err();
+    assert_eq!(failure(error).code, ErrorCode::Forbidden);
+    assert_eq!(s.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_job_on_a_processing_key_answers_a_retryable_conflict() {
+    let s = setup();
+    let identity = IdempotencyIdentity::new("user", "1", "job-count", "k-crashed");
+    assert_eq!(
+        s.store.claim(&identity, "any-hash").await.unwrap(),
+        Claim::Claimed
+    );
+    let error = job("job-count", "1", Some("k-crashed"))
+        .execute(&*s.invoker)
+        .await
+        .unwrap_err();
+    assert!(error.retryable(), "{error:?}");
+    assert_eq!(failure(error).code, ErrorCode::Conflict);
+    assert_eq!(s.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_job_whose_run_fails_internal_is_retryable_and_replays_on_retry() {
+    let s = setup();
+    let queued = job("job-broken", "1", Some("k-broken"));
+    let first = queued.clone().execute(&*s.invoker).await.unwrap_err();
+    assert!(first.retryable(), "{first:?}");
+    let second = queued.execute(&*s.invoker).await.unwrap_err();
+    assert_eq!(failure(second).code, ErrorCode::Internal);
+    assert_eq!(s.probe.runs("job-broken"), 1, "the stored outcome replays");
+}
+
+#[tokio::test]
+async fn a_job_whose_capability_fails_otherwise_fails_without_retry() {
+    let s = setup();
+    for (queued, code) in [
+        (job("job-refused", "1", Some("k-d")), ErrorCode::DomainError),
+        (job("gone", "1", Some("k-g")), ErrorCode::NotFound),
+        (
+            CapabilityJob {
+                input: json!({ "name": 7 }),
+                ..job("job-count", "1", Some("k-v"))
+            },
+            ErrorCode::ValidationFailed,
+        ),
+    ] {
+        let error = queued.execute(&*s.invoker).await.unwrap_err();
+        assert!(!error.retryable(), "{error:?}");
+        assert!(error.to_string().contains(code.as_str()), "{error}");
+        assert_eq!(failure(error).code, code);
+    }
+}
+
+#[tokio::test]
+async fn a_capability_job_round_trips_through_json() {
+    let queued = CapabilityJob {
+        input: create_body(),
+        ..job("job-count", "1", Some("k-1"))
+    };
+    let encoded = serde_json::to_value(&queued).unwrap();
+    assert_eq!(
+        encoded,
+        json!({
+            "capability": "job-count",
+            "user_id": "1",
+            "input": create_body(),
+            "idempotency_key": "k-1",
+        })
+    );
+    let decoded: CapabilityJob = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, queued);
+}

@@ -7,13 +7,16 @@ use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests, RunsJobs};
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::sql::{Db, Dialect, SqlValue, UserLoader};
-use laravel_capabilities::{CapabilitiesServiceProvider, CapabilityBus, hash_token};
+use laravel_capabilities::{
+    CapabilitiesServiceProvider, CapabilityBus, CapabilityJob, ErrorCode, hash_token,
+};
 use serde_json::json;
 
 use common::fake_db::{FakeDb, FakeUsers, Reply, int};
+use common::log::Log;
 use common::{CountOutput, NameInput, Probe, RefCreate, RefEcho, User, create_body, user};
 
 /// An app with the provider registered, its env replaced by `env`, and a cli token issued.
@@ -328,7 +331,7 @@ async fn capabilities_token_two_issues_print_two_different_tokens() {
 #[tokio::test]
 async fn capabilities_token_rejects_a_caller_other_than_cli_or_http() {
     let (app, _, db, _) = sql_app(Dialect::Sqlite);
-    let mut callers = vec!["artisan", "web"];
+    let mut callers = vec!["artisan", "web", "job"];
     if !cfg!(feature = "mcp") {
         callers.push("mcp");
     }
@@ -518,7 +521,7 @@ async fn everywhere_row(env: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn capabilities_list_shows_web_among_the_default_surfaces() {
     let row = everywhere_row(&[]).await;
-    assert!(row.contains("web, http, cli, artisan"), "{row}");
+    assert!(row.contains("web, http, cli, artisan, job"), "{row}");
     let row = everywhere_row(&[("CAPABILITIES_SURFACES", "http,cli")]).await;
     assert!(row.contains("http, cli") && !row.contains("web"), "{row}");
 }
@@ -766,4 +769,130 @@ async fn the_provider_adds_the_token_and_idempotency_migrations_to_the_app() {
         listed.contains("create_capability_idempotency_table"),
         "{listed}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The job surface: `CapabilityBus::dispatch` queues a `CapabilityJob`, and the job resolves the
+// provider's `JobInvoker` from the container.
+// ---------------------------------------------------------------------------------------------
+
+/// An app with `everywhere` (read-only, so a run claims no row) and, when `sql` is set, the
+/// provider's tables on a fake Db and users 1 and 2.
+fn job_app(sql: bool) -> (Application, Arc<FakeUsers>) {
+    let users = FakeUsers::with(&[1, 2]);
+    let mut provider = CapabilitiesServiceProvider::<User>::new().add(Everywhere);
+    if sql {
+        provider = provider.sql(
+            FakeDb::new(Dialect::Sqlite) as Arc<dyn Db>,
+            users.clone() as Arc<dyn UserLoader<User>>,
+        );
+    }
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(provider);
+        })
+        .create();
+    (app, users)
+}
+
+fn everywhere_job(user_id: &str) -> CapabilityJob {
+    CapabilityJob {
+        capability: "everywhere".to_string(),
+        user_id: user_id.to_string(),
+        input: json!({ "name": "x" }),
+        idempotency_key: Some("job-1".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn dispatch_queues_a_capability_job_on_the_default_queue() {
+    let (app, _) = job_app(true);
+    app.scope(async || {
+        let queue = laravel::queue::fake();
+        let bus = app.resolve::<CapabilityBus<User>>().await;
+        let key = bus
+            .dispatch("everywhere", &user(1), json!({ "name": "x" }), Some("job-1"))
+            .await
+            .expect("dispatch queues the job");
+        assert_eq!(key.as_deref(), Some("job-1"));
+
+        let pushed = queue.pushed::<CapabilityJob>();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0].queue(), "default");
+        assert_eq!(pushed[0].job(), &everywhere_job("1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dispatch_without_sql_answers_not_configured_and_queues_nothing() {
+    let (app, _) = job_app(false);
+    app.scope(async || {
+        let queue = laravel::queue::fake();
+        let bus = app.resolve::<CapabilityBus<User>>().await;
+        let failure = bus
+            .dispatch("everywhere", &user(1), json!({ "name": "x" }), None)
+            .await
+            .expect_err("no queue without sql");
+        assert_eq!(failure.code, ErrorCode::NotConfigured);
+        queue.assert_nothing_pushed();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_job_resolves_the_invoker_and_invokes_as_the_job_caller() {
+    let (app, users) = job_app(true);
+    app.job(everywhere_job("1")).await.assert_succeeded();
+    assert_eq!(users.lookups(), ["1"]);
+    let audit = Log::audits().pop().expect("an audit line");
+    assert_eq!(audit.str_field("caller"), Some("job"), "{}", audit.text);
+    assert_eq!(audit.str_field("result"), Some("success"), "{}", audit.text);
+}
+
+#[tokio::test]
+async fn the_job_fails_without_retry_for_a_missing_user() {
+    let (app, _) = job_app(true);
+    let result = app.job(everywhere_job("9")).await;
+    result.assert_failed();
+    let outcome = format!("{result:?}");
+    assert!(outcome.contains("retry: false"), "{outcome}");
+    let error = result.error().expect("an error").to_string();
+    assert!(error.contains('9'), "{error}");
+}
+
+#[tokio::test]
+async fn the_job_retries_when_the_users_cannot_be_read() {
+    let (app, users) = job_app(true);
+    users.fail();
+    let result = app.job(everywhere_job("1")).await;
+    result.assert_failed();
+    let outcome = format!("{result:?}");
+    assert!(outcome.contains("retry: true"), "{outcome}");
+}
+
+#[tokio::test]
+async fn the_job_without_sql_fails_without_retry_as_not_configured() {
+    let (app, _) = job_app(false);
+    let result = app.job(everywhere_job("1")).await;
+    result.assert_failed();
+    let outcome = format!("{result:?}");
+    assert!(outcome.contains("retry: false"), "{outcome}");
+    let error = result.error().expect("an error").to_string();
+    assert!(error.contains("not_configured"), "{error}");
+}
+
+#[tokio::test]
+async fn a_job_that_fails_for_good_is_logged_by_its_failed_hook() {
+    let (app, _) = job_app(true);
+    app.scope(async || {
+        let _ = everywhere_job("9").dispatch_sync().await;
+    })
+    .await;
+    let failed = Log::errors()
+        .into_iter()
+        .find(|line| line.text.contains("capability job failed"))
+        .expect("the failed hook logs the job");
+    assert!(failed.text.contains("everywhere"), "{}", failed.text);
 }
