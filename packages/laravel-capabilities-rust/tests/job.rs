@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use common::fake_db::FakeUsers;
 use common::log::Log;
-use common::{
-    CountOutput, NameInput, Probe, RefHttpOnly, User, create_body, harness_with,
-};
+use common::{CountOutput, NameInput, Probe, RefHttpOnly, User, create_body, harness_with};
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::sql::UserLoader;
 use laravel_capabilities::{
@@ -184,6 +182,9 @@ fn setup() -> Setup {
 }
 
 fn setup_with(config: &RegistryConfig) -> Setup {
+    // Install the recorder first: an event written before it is lost, and `tracing` caches its
+    // callsite as disabled.
+    Log::all();
     let probe = Arc::new(Probe::default());
     let seen = Arc::new(Seen::default());
     let builder = RegistryBuilder::new()
@@ -272,7 +273,10 @@ async fn dispatch_does_not_authorize_and_the_run_does() {
     assert_eq!(failure.code, ErrorCode::Forbidden);
     assert_eq!(s.seen.callers(), [Caller::Job]);
     assert_eq!(s.probe.runs("job-count"), 0);
-    assert_eq!(Log::audit_results().last().map(String::as_str), Some("forbidden"));
+    assert_eq!(
+        Log::audit_results().last().map(String::as_str),
+        Some("forbidden")
+    );
 }
 
 #[tokio::test]
@@ -298,7 +302,10 @@ async fn dispatch_generates_a_key_for_a_mutating_capability_and_the_job_keeps_it
         .unwrap()
         .expect("a generated key");
     assert!(Uuid::parse_str(&key).is_ok(), "{key}");
-    assert_eq!(s.queue.only().idempotency_key.as_deref(), Some(key.as_str()));
+    assert_eq!(
+        s.queue.only().idempotency_key.as_deref(),
+        Some(key.as_str())
+    );
 
     s.bus
         .dispatch("job-count", &User { id: 1 }, name(), None)
@@ -417,7 +424,11 @@ async fn a_retried_job_keeps_its_key_and_runs_the_capability_once() {
     let audits = Log::audits();
     let replay = audits.last().expect("an audit line");
     assert_eq!(replay.str_field("caller"), Some("job"));
-    assert!(replay.text.contains("idempotent_replay=true"), "{}", replay.text);
+    assert!(
+        replay.text.contains("idempotent_replay=true"),
+        "{}",
+        replay.text
+    );
 }
 
 #[tokio::test]
@@ -427,7 +438,10 @@ async fn a_job_for_a_user_who_no_longer_exists_fails_without_retry() {
         .execute(&*s.invoker)
         .await
         .unwrap_err();
-    assert!(matches!(&error, JobError::UnknownUser(id) if id == "99"), "{error:?}");
+    assert!(
+        matches!(&error, JobError::UnknownUser(id) if id == "99"),
+        "{error:?}"
+    );
     assert!(!error.retryable());
     assert!(error.to_string().contains("99"), "{error}");
     assert_eq!(s.probe.total_runs(), 0);
@@ -443,7 +457,10 @@ async fn a_job_whose_user_loader_fails_retries() {
         .unwrap_err();
     assert!(matches!(error, JobError::Users(_)), "{error:?}");
     assert!(error.retryable());
-    assert!(error.to_string().contains("the users table is gone"), "{error}");
+    assert!(
+        error.to_string().contains("the users table is gone"),
+        "{error}"
+    );
     assert_eq!(s.probe.total_runs(), 0);
 }
 
@@ -451,14 +468,23 @@ async fn a_job_whose_user_loader_fails_retries() {
 async fn a_job_on_a_capability_narrowed_to_exclude_job_is_forbidden() {
     let s = setup();
     s.bus
-        .dispatch("ref-http-only", &User { id: 1 }, json!({ "name": "x" }), None)
+        .dispatch(
+            "ref-http-only",
+            &User { id: 1 },
+            json!({ "name": "x" }),
+            None,
+        )
         .await
         .unwrap();
     let error = s.queue.only().execute(&*s.invoker).await.unwrap_err();
     assert!(!error.retryable());
     let failure = failure(error);
     assert_eq!(failure.code, ErrorCode::Forbidden);
-    assert!(failure.message.contains("job surface"), "{}", failure.message);
+    assert!(
+        failure.message.contains("job surface"),
+        "{}",
+        failure.message
+    );
     assert_eq!(s.probe.runs("ref-http-only"), 0);
 }
 

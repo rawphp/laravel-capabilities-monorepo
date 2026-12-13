@@ -812,7 +812,12 @@ async fn dispatch_queues_a_capability_job_on_the_default_queue() {
         let queue = laravel::queue::fake();
         let bus = app.resolve::<CapabilityBus<User>>().await;
         let key = bus
-            .dispatch("everywhere", &user(1), json!({ "name": "x" }), Some("job-1"))
+            .dispatch(
+                "everywhere",
+                &user(1),
+                json!({ "name": "x" }),
+                Some("job-1"),
+            )
             .await
             .expect("dispatch queues the job");
         assert_eq!(key.as_deref(), Some("job-1"));
@@ -885,6 +890,9 @@ async fn the_job_without_sql_fails_without_retry_as_not_configured() {
 
 #[tokio::test]
 async fn a_job_that_fails_for_good_is_logged_by_its_failed_hook() {
+    // Install the recorder first: an event written before it is lost, and `tracing` caches its
+    // callsite as disabled.
+    Log::all();
     let (app, _) = job_app(true);
     app.scope(async || {
         let _ = everywhere_job("9").dispatch_sync().await;
