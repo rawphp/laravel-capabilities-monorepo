@@ -44,7 +44,8 @@ pub(crate) fn tool_schema<U>(
 /// `surfaces()`, which is every surface the crate compiles, in registration order. Each tool
 /// surface warns about these at boot, since turning its feature on puts them on it unchanged.
 /// A capability whose input is not an object is named too: no tool list shows it, but a tool
-/// call runs any capability on the surface by name.
+/// call reaches any capability on the surface by name, and runs it when its input schema accepts
+/// the arguments sent. MCP always sends an object, which a `()` input refuses.
 pub(crate) fn default_tools<U>(registry: &Registry<U>, caller: Caller) -> Vec<&str> {
     registry
         .entries()
