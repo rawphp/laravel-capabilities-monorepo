@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::error::BootError;
 
-/// A set of surfaces: `web`, `http`, `cli` and `artisan`, and `mcp` with the `mcp` feature.
+/// A set of surfaces: `web`, `http`, `cli`, `artisan` and `job`, and `mcp` with the `mcp`
+/// feature.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Surfaces(u8);
 
@@ -21,6 +22,9 @@ impl Surfaces {
     pub const CLI: Surfaces = Surfaces(2);
     /// The `artisan` surface: the in-server console command.
     pub const ARTISAN: Surfaces = Surfaces(4);
+    /// The `job` surface: a [`CapabilityJob`](crate::CapabilityJob) queued with
+    /// [`CapabilityBus::dispatch`](crate::CapabilityBus::dispatch). No token resolves to it.
+    pub const JOB: Surfaces = Surfaces(32);
     /// The `mcp` surface: the MCP server at `POST {prefix}/mcp`, with a token whose row says
     /// `mcp`.
     #[cfg(feature = "mcp")]
@@ -31,6 +35,7 @@ impl Surfaces {
         (Surfaces::HTTP, "http"),
         (Surfaces::CLI, "cli"),
         (Surfaces::ARTISAN, "artisan"),
+        (Surfaces::JOB, "job"),
         #[cfg(feature = "mcp")]
         (Surfaces::MCP, "mcp"),
     ];
@@ -70,7 +75,7 @@ impl Surfaces {
         self.contains(caller.surface())
     }
 
-    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`, then `mcp`.
+    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`, `job`, then `mcp`.
     pub fn names(self) -> Vec<&'static str> {
         Self::NAMED
             .iter()
@@ -106,8 +111,8 @@ impl Surfaces {
     }
 }
 
-/// Every surface name in wire order, as prose: `web, http, cli and artisan`, or
-/// `web, http, cli, artisan and mcp` with the `mcp` feature.
+/// Every surface name in wire order, as prose: `web, http, cli, artisan and job`, or
+/// `web, http, cli, artisan, job and mcp` with the `mcp` feature.
 pub(crate) fn known_surfaces() -> String {
     let mut names = Surfaces::all().names();
     let last = names.pop().unwrap_or_default();
@@ -157,6 +162,8 @@ pub enum Caller {
     Cli,
     /// The in-server console command.
     Artisan,
+    /// A queued [`CapabilityJob`](crate::CapabilityJob). No token resolves to it.
+    Job,
     /// The MCP server: a token whose row says `mcp`.
     #[cfg(feature = "mcp")]
     Mcp,
@@ -169,6 +176,7 @@ impl Caller {
             Caller::Http => "http",
             Caller::Cli => "cli",
             Caller::Artisan => "artisan",
+            Caller::Job => "job",
             #[cfg(feature = "mcp")]
             Caller::Mcp => "mcp",
         }
@@ -181,6 +189,7 @@ impl Caller {
             Caller::Http => Surfaces::HTTP,
             Caller::Cli => Surfaces::CLI,
             Caller::Artisan => Surfaces::ARTISAN,
+            Caller::Job => Surfaces::JOB,
             #[cfg(feature = "mcp")]
             Caller::Mcp => Surfaces::MCP,
         }
@@ -195,7 +204,7 @@ impl Caller {
     };
 
     /// The caller a token row names. Only `cli` and `http` come from a token, and `mcp` with the
-    /// `mcp` feature; any other value, `web` included, fails closed.
+    /// `mcp` feature; any other value, `web` and `job` included, fails closed.
     pub fn from_token_value(value: &str) -> Option<Caller> {
         match value {
             "cli" => Some(Caller::Cli),

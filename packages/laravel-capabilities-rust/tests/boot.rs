@@ -148,7 +148,7 @@ fn an_unknown_surface_in_config_fails_boot() {
     assert_eq!(error, BootError::UnknownSurface("ftp".to_string()));
     assert_eq!(
         error.to_string(),
-        "unknown surface \"ftp\" in config; known surfaces are web, http, cli and artisan"
+        "unknown surface \"ftp\" in config; known surfaces are web, http, cli, artisan and job"
     );
 }
 
@@ -156,7 +156,7 @@ fn an_unknown_surface_in_config_fails_boot() {
 fn config_defaults_to_every_surface_and_output_validation() {
     let config = RegistryConfig::default();
     if !cfg!(feature = "mcp") {
-        assert_eq!(config.surfaces, ["web", "http", "cli", "artisan"]);
+        assert_eq!(config.surfaces, ["web", "http", "cli", "artisan", "job"]);
     }
     assert_eq!(config.surfaces, Surfaces::all().names());
     assert!(config.validate_output);
@@ -194,13 +194,13 @@ fn surfaces_combine_and_name_themselves() {
     if !cfg!(feature = "mcp") {
         assert_eq!(
             all,
-            Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN
+            Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN | Surfaces::JOB
         );
-        assert_eq!(all.names(), ["web", "http", "cli", "artisan"]);
+        assert_eq!(all.names(), ["web", "http", "cli", "artisan", "job"]);
     }
     assert_eq!(
-        (Surfaces::ARTISAN | Surfaces::WEB | Surfaces::CLI).names(),
-        ["web", "cli", "artisan"],
+        (Surfaces::JOB | Surfaces::ARTISAN | Surfaces::WEB | Surfaces::CLI).names(),
+        ["web", "cli", "artisan", "job"],
         "names come in wire order, whatever order the set was built in"
     );
     assert!(Surfaces::WEB.allows(Caller::Web));
@@ -209,7 +209,7 @@ fn surfaces_combine_and_name_themselves() {
     assert_eq!(Surfaces::from_names(["web"]).unwrap(), Surfaces::WEB);
     if !cfg!(feature = "mcp") {
         assert_eq!(
-            Surfaces::from_names(["artisan", "cli", "http", "web"]).unwrap(),
+            Surfaces::from_names(["job", "artisan", "cli", "http", "web"]).unwrap(),
             Surfaces::all()
         );
     }
@@ -227,6 +227,9 @@ fn surfaces_combine_and_name_themselves() {
     assert!(Surfaces::CLI.allows(Caller::Cli));
     assert!(!Surfaces::CLI.allows(Caller::Http));
     assert!(Surfaces::ARTISAN.allows(Caller::Artisan));
+    assert!(Surfaces::JOB.allows(Caller::Job));
+    assert!(!Surfaces::JOB.allows(Caller::Artisan));
+    assert!(!(Surfaces::HTTP | Surfaces::CLI).allows(Caller::Job));
     assert_eq!(Surfaces::default(), Surfaces::all());
     assert_eq!(
         format!("{:?}", Surfaces::HTTP | Surfaces::ARTISAN),
@@ -252,6 +255,7 @@ fn callers_name_their_surface() {
         (Caller::Http, "http", Surfaces::HTTP),
         (Caller::Cli, "cli", Surfaces::CLI),
         (Caller::Artisan, "artisan", Surfaces::ARTISAN),
+        (Caller::Job, "job", Surfaces::JOB),
     ] {
         assert_eq!(caller.as_str(), name);
         assert_eq!(caller.to_string(), name);
@@ -265,6 +269,11 @@ fn only_cli_and_http_come_from_a_token_row() {
     assert_eq!(Caller::from_token_value("cli"), Some(Caller::Cli));
     assert_eq!(Caller::from_token_value("http"), Some(Caller::Http));
     assert_eq!(Caller::from_token_value("artisan"), None);
+    assert_eq!(
+        Caller::from_token_value("job"),
+        None,
+        "only the bus's queued job is a job caller"
+    );
     assert_eq!(
         Caller::from_token_value("web"),
         None,

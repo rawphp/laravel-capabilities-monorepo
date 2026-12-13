@@ -5,7 +5,7 @@ description: How to write and call capabilities in a Laravel for Rust app with t
 
 # Laravel Capabilities (Rust)
 
-A capability is one product operation, such as creating an invoice. It is defined once, with an input type, an output type, `authorize` and `run`, and registered on `CapabilitiesServiceProvider`. The HTTP capability API, the Go `capabilities` CLI, `laravel capabilities:run` and in-process code all reach it through one pipeline: surface check, schema validation, `authorize`, idempotency claim, `run`, output validation.
+A capability is one product operation, such as creating an invoice. It is defined once, with an input type, an output type, `authorize` and `run`, and registered on `CapabilitiesServiceProvider`. The HTTP capability API, the Go `capabilities` CLI, `laravel capabilities:run`, queued jobs and in-process code all reach it through one pipeline: surface check, schema validation, `authorize`, idempotency claim, `run`, output validation.
 
 ## Rules
 
@@ -13,7 +13,7 @@ A capability is one product operation, such as creating an invoice. It is define
 2. **Domain logic goes in `src/actions/`, and `run()` calls it.** A capability's `run` maps its input to an action call and the action's result to its output. It holds no business rules of its own.
 3. **One write path.** A handler that changes the same state as a capability resolves `CapabilityBus<User>` from the container and calls `invoke`. It does not call the action directly. Calling the action would skip authorization, validation and idempotency, and leave two ways to make the same change.
 4. **Authorization uses the app's `#[policy]` types, from inside `authorize`.** Do not check permissions in the handler before invoking, and do not re-check them in `run`. `authorize` has no default, so a capability without one does not compile.
-5. **A handler passes its own `Caller` and never reads `X-Capabilities-Caller`.** The caller comes from the token or from server code: `Caller::Web` from a session-authenticated web handler, `Caller::Artisan` from a command. No token can carry `web`, so `authorize` can tell a signed-in browser from a token holder with `cx.caller() == Caller::Web`. `Caller` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm. Never build a `Caller` from a request header, a query parameter or a body field. A client's claim must never choose its own caller.
+5. **A handler passes its own `Caller` and never reads `X-Capabilities-Caller`.** The caller comes from the token or from server code: `Caller::Web` from a session-authenticated web handler, `Caller::Artisan` from a command, `Caller::Job` from a queued `CapabilityJob`. No token can carry `web` or `job`, so `authorize` can tell a signed-in browser from a token holder with `cx.caller() == Caller::Web`. `Caller` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm. Never build a `Caller` from a request header, a query parameter or a body field. A client's claim must never choose its own caller.
 
 ## Writing a capability
 
@@ -63,7 +63,7 @@ impl Capability<User> for CreateInvoice {
 ```
 
 - `NAME` matches `[a-z0-9][a-z0-9-]*`. `health`, `auth`, `approvals` and `mcp` are reserved, `mcp` with or without the `mcp` feature. Boot fails on a duplicate or bad name.
-- `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`, plus `mcp` with the `mcp` feature). The app's `CAPABILITIES_SURFACES` can only narrow it. With `mcp` on, the capability is an MCP tool at `POST {prefix}/mcp`, called as `Caller::Mcp` by a token whose caller is `mcp`; leave `Surfaces::MCP` out of `surfaces()` to keep it off MCP. Boot warns about each capability, read-only or not, that is an MCP tool only because it keeps the default.
+- `surfaces()` defaults to every surface (`web`, `http`, `cli`, `artisan`, `job`, plus `mcp` with the `mcp` feature). The app's `CAPABILITIES_SURFACES` can only narrow it. With `mcp` on, the capability is an MCP tool at `POST {prefix}/mcp`, called as `Caller::Mcp` by a token whose caller is `mcp`; leave `Surfaces::MCP` out of `surfaces()` to keep it off MCP. Boot warns about each capability, read-only or not, that is an MCP tool only because it keeps the default.
 - `mutates()` defaults to `true`. Return `false` from a read-only capability; it then takes no idempotency key.
 - `run` returns `DomainError::new` (422), `DomainError::not_found` or `DomainError::conflict` for a domain refusal, and `DomainError::internal` (500, retryable) for an infrastructure failure such as a database error. Map such a failure to `internal`, never to `DomainError::new`. Its message goes only to the log; the caller gets a generic one. The outcome is stored on the idempotency key, so only a fresh key runs it again, and a keyed caller's message says so and says to check first: the failure may have come after a write. Any other failure is the pipeline's job, not `run`'s.
 
@@ -88,6 +88,25 @@ async fn store(bus: Inject<CapabilityBus<User>>, user: Arc<User>, input: Input) 
 ```
 
 The bus serializes the typed input and runs the same schema validation, `authorize` and idempotency as HTTP. Pass an idempotency key as the last argument when a retry of the same request must not run twice.
+
+## Queuing a call
+
+To run a capability later, dispatch it instead of writing your own job that calls the action:
+
+```rust
+let key = bus
+    .dispatch("create-invoice", &user, serde_json::to_value(&input)?, None)
+    .await
+    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+```
+
+- `dispatch` checks only the name and the key. The job runs the whole pipeline as `Caller::Job` when it runs, `authorize` included, so a capability you dispatch needs `job` in its `surfaces()` and an `authorize` that lets `Caller::Job` through. The example above leaves `job` out, so add `Surfaces::JOB` before you dispatch it.
+- A mutating capability gets a new idempotency key when you pass none (as an argument or as an `idempotency_key` field of the input), and every retry of the job reuses it, so a retry never runs `run` twice. Keep the returned key if you need to find the call later.
+- When the queue refuses the job, the `DispatchError` carries the key in `idempotency_key`. Dispatch again with that key, not a new one.
+- The job stores the user's `actor_id` and loads them by it with the provider's `UserLoader`, so the loader must find users by `actor_id`; otherwise the job fails with `JobError::UserMismatch`.
+- Any other retryable failure, or a user loader error, retries with the same key after 10 seconds, then after a minute; a third failure fails the job and logs `capability job failed`.
+- An `internal` failure from a mutating `run` is stored under the key, so the job fails at once instead of retrying (`JobError::Stored`). Check what it did, then dispatch again with a new key.
+- It needs `.sql(..)` on the provider; without it, `dispatch` answers `not_configured`.
 
 ## Checking
 

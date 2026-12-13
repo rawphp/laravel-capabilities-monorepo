@@ -20,6 +20,7 @@ mod console;
 mod error;
 mod idempotency;
 mod in_memory;
+mod job;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 mod laravel_db;
 #[cfg(feature = "mcp")]
@@ -32,7 +33,7 @@ mod surface;
 
 pub use api::{API_VERSION, Api, ApiRequest, ApiResponse};
 pub use auth::{InMemoryTokenResolver, ResolvedToken, TokenResolver, hash_token};
-pub use bus::{CapabilityBus, Invoked};
+pub use bus::{CapabilityBus, DispatchError, Invoked};
 pub use capability::{Actor, Capability, Decision, Invocation};
 pub use config::CapabilitiesConfig;
 pub use error::{BootError, DomainError, ErrorCode, Failure, StoreError, Violation};
@@ -40,6 +41,7 @@ pub use idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, InMemoryIdempotencyStore,
     StoredOutcome,
 };
+pub use job::{CapabilityJob, JobError, JobInvoker, JobQueue};
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 pub use laravel_db::LaravelDb;
 pub use provider::{CapabilitiesServiceProvider, Mount};

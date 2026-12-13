@@ -18,7 +18,7 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   signed-in browser from a token holder. No token row can say `web`:
   `Caller::from_token_value("web")` is `None` and `capabilities:token --caller=web` is refused.
   It needs no Cargo feature, adds no HTTP API routes and leaves `contract/wire/v1` unchanged.
-  Surfaces are listed in the order `web, http, cli, artisan`.
+  Surfaces are listed in the order `web, http, cli, artisan, job`, then `mcp`.
 - **`DomainError::internal(message)`**: `internal`, HTTP 500, retryable, for an infrastructure
   failure in `run`. The caller gets a generic message; the detail is logged at error level with
   the capability's name, and its violations are dropped. The outcome is stored on the claimed
@@ -42,6 +42,29 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   feature, so turning it on makes every capability that keeps those defaults an MCP tool. Boot
   logs one warning naming each capability, read-only or not, that is a tool only for that
   reason.
+- **`job` surface and `Caller::Job`** (`Surfaces::JOB`, wire name `job`), always compiled and in
+  `Surfaces::all()`. No token row can say `job`. `CapabilityBus::dispatch(name, user, input,
+  idempotency_key)` queues a `CapabilityJob` (`capability`, `user_id`, `input`,
+  `idempotency_key`, a JSON payload) on the app's default queue as the job
+  `capabilities.invoke`, and returns its key: the one given, else a string `idempotency_key`
+  field of the input (removed from the queued input), else a new one for a mutating capability.
+  It checks only that the capability exists and the key is valid; it does not authorize.
+  Without `.sql(..)` it answers `not_configured`. It answers a `DispatchError` (`failure`,
+  `idempotency_key`); a job the queue refused carries the key it would have run with, so a
+  retried dispatch reuses it and the call runs once.
+  With `.sql(..)`, the provider puts an `Arc<dyn JobInvoker>`, built from the bus and the
+  `UserLoader`, in the container. The job resolves it, loads the user by the stored `user_id`
+  (the dispatching user's `actor_id`, which the `UserLoader` must find users by) and calls the
+  bus as `Caller::Job` with the stored key, which writes the usual audit line. A missing user,
+  a user whose `actor_id` is another id (`JobError::UserMismatch`), a retryable failure the key
+  already stores (`JobError::Stored`, such as `internal` from a mutating `run`, which the key
+  would only replay) or a failure that is not retryable fails the job with no retry; any other
+  retryable failure, or a user loader error, retries with the same key, after 10 seconds and then
+  a minute. The job runs at most 3 times, because a key left `processing` answers a retryable
+  `conflict` for ever, and a job that fails for good logs `capability job failed` at error level. `JobQueue`, `JobInvoker` and
+  `JobError` are public for tests and custom queues (`CapabilityBus::with_jobs`,
+  `CapabilityBus::job_invoker`). `CapabilityJob` and `JobError` are `#[non_exhaustive]`; build
+  a job with `CapabilityJob::new(..)` and `.with_key(..)`.
 
 ### Changed
 
@@ -50,11 +73,11 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 - **Breaking:** `Caller` is `#[non_exhaustive]`. A `match` on it outside the crate needs a
   wildcard arm.
 - **Breaking:** the default of `CAPABILITIES_SURFACES` and `RegistryConfig::surfaces` is every
-  surface the crate compiles (`web,http,cli,artisan`, plus `mcp` with the `mcp` feature), so
-  `web` is on unless the env narrows it.
+  surface the crate compiles (`web,http,cli,artisan,job`, plus `mcp` with the `mcp` feature), so
+  `web` and `job` are on unless the env narrows them.
   A set value can only narrow that set; an unknown name still fails boot.
 - The boot error for an unknown surface lists the known surfaces: `unknown surface "ftp" in
-  config; known surfaces are web, http, cli and artisan`, or `web, http, cli, artisan and mcp`
+  config; known surfaces are web, http, cli, artisan and job`, or `web, http, cli, artisan, job and mcp`
   with the `mcp` feature.
 - `capabilities:list` shows `web` among a capability's effective surfaces, and so does the
   `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`),

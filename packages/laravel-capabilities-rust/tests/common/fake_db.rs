@@ -149,6 +149,14 @@ impl FakeUsers {
         *self.fail.lock().unwrap() = true;
     }
 
+    /// Find the user with `id` under `loader_id` as well.
+    pub fn alias(&self, loader_id: &str, id: i64) {
+        self.users
+            .lock()
+            .unwrap()
+            .insert(loader_id.to_string(), Arc::new(User { id }));
+    }
+
     pub fn lookups(&self) -> Vec<String> {
         self.lookups.lock().unwrap().clone()
     }

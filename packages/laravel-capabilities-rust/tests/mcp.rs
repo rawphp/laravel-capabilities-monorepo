@@ -339,24 +339,29 @@ fn every_surface_includes_mcp_and_config_names_it_last() {
     assert!(Surfaces::all().contains(Surfaces::MCP));
     assert_eq!(
         Surfaces::all(),
-        Surfaces::WEB | Surfaces::HTTP | Surfaces::CLI | Surfaces::ARTISAN | Surfaces::MCP
+        Surfaces::WEB
+            | Surfaces::HTTP
+            | Surfaces::CLI
+            | Surfaces::ARTISAN
+            | Surfaces::JOB
+            | Surfaces::MCP
     );
     assert_eq!(
         Surfaces::all().names(),
-        ["web", "http", "cli", "artisan", "mcp"]
+        ["web", "http", "cli", "artisan", "job", "mcp"]
     );
     assert_eq!(Surfaces::from_names(["mcp"]).unwrap(), Surfaces::MCP);
     assert_eq!(
         RegistryConfig::default().surfaces,
-        ["web", "http", "cli", "artisan", "mcp"]
+        ["web", "http", "cli", "artisan", "job", "mcp"]
     );
     assert_eq!(
         CapabilitiesConfig::from_env(&Env::default()).surfaces,
-        ["web", "http", "cli", "artisan", "mcp"]
+        ["web", "http", "cli", "artisan", "job", "mcp"]
     );
     assert_eq!(
         Surfaces::from_names(["ftp"]).unwrap_err().to_string(),
-        "unknown surface \"ftp\" in config; known surfaces are web, http, cli, artisan and mcp"
+        "unknown surface \"ftp\" in config; known surfaces are web, http, cli, artisan, job and mcp"
     );
 }
 
@@ -983,7 +988,7 @@ fn boot_warns_about_each_tool_on_mcp_only_by_default() {
     // Read-only or not, each tool that keeps the default is named. `mcp-count` lists `mcp`
     // itself and `default-no-input` is no tool, so neither is.
     assert_eq!(
-        default_tool_warnings(&["web", "http", "cli", "artisan", "mcp"]),
+        default_tool_warnings(&["web", "http", "cli", "artisan", "job", "mcp"]),
         ["default-write, default-read"]
     );
 }

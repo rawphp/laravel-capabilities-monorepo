@@ -1,12 +1,12 @@
 # laravel-capabilities (Rust)
 
-Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
+Capabilities for [Laravel for Rust](https://crates.io/crates/laravel-rust) apps. You define a product operation once, with typed input and output, `authorize` and `run`. The crate then serves it on the v1 HTTP capability API that the Go `capabilities` CLI speaks. It also invokes it in process through `CapabilityBus`, from a queued job through `CapabilityBus::dispatch`, and from `laravel capabilities:run`. Every entry point runs the same pipeline, which covers surfaces, JSON Schema validation, `authorize`, idempotency, output validation and an audit log line.
 
 The crate is pre-stable (0.x). It is published on crates.io as [`laravel-capabilities`](https://crates.io/crates/laravel-capabilities), one version per release, and its source is mirrored to [rawphp/laravel-capabilities-rust](https://github.com/rawphp/laravel-capabilities-rust).
 
 | | |
 |---|---|
-| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; an MCP server (feature `mcp`); token table and token command; in-process invoke |
+| **Is** | Capability registry for Laravel for Rust; typed input/output to JSON Schema; authorize, idempotency, audit log line; the v1 HTTP capability API; an MCP server (feature `mcp`); token table and token command; in-process invoke; queued invoke |
 | **Is not** | A port of the PHP core; an LLM client; a chat bot runtime; a second product CLI; a replacement for handlers, `Valid<T>` or `#[policy]` |
 
 ## Supported databases
@@ -84,13 +84,14 @@ Application::configure()
 
 - `User` implements `laravel_capabilities::Actor`, which needs `fn actor_id(&self) -> String`. The idempotency key's scope is that id. With `.sql(..)` it must fit 128 characters, and so must each capability name; a keyed call that does not fit fails with `internal`.
 - `.sql(..)` replaces any `.tokens(..)` or `.idempotency(..)` passed before it. One passed after it wins. A `.tokens(..)` after `.sql(..)` also makes `capabilities:token` refuse to run, because the API no longer reads the table it writes.
-- If you leave out `.sql(..)`, idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it. Without `.sql(..)`, `capabilities:token` and `capabilities:run` also refuse to run, because they need its token table and user loader.
+- If you leave out `.sql(..)`, idempotency rows live in process memory. That is only good for tests and single-process development, and the provider logs a warning about it. Without `.sql(..)`, `capabilities:token` and `capabilities:run` also refuse to run, and `CapabilityBus::dispatch` answers `not_configured`, because they need its token table and user loader.
 
 The provider:
 
 - adds the nine capability routes to the `api` group when the `http` or `cli` surface is on;
 - with the `mcp` feature, adds `POST {prefix}/mcp` to the `api` group when the `mcp` surface is on;
 - puts `CapabilityBus<User>` in the container;
+- with `.sql(..)`, puts the `Arc<dyn JobInvoker>` that runs a queued `CapabilityJob` in the container (see [Queued jobs](#queued-jobs));
 - registers the `capabilities:*` commands;
 - schedules `capabilities:prune` daily;
 - with a database feature, registers the migrations below.
@@ -147,7 +148,7 @@ Then add one line to the Skills list in your app's `AGENTS.md`:
 | Env | Default | Meaning |
 |---|---|---|
 | `CAPABILITIES_PREFIX` | `capabilities` | Route prefix inside the `api` group |
-| `CAPABILITIES_SURFACES` | `web,http,cli,artisan`, plus `mcp` with the feature (every surface the crate compiles) | Globally enabled surfaces. Set, it can only narrow that set, and an unknown name fails boot. A capability's `surfaces()` can only narrow it further. With neither `http` nor `cli` set, the nine routes are not registered; the MCP route follows `mcp` alone |
+| `CAPABILITIES_SURFACES` | `web,http,cli,artisan,job`, plus `mcp` with the feature (every surface the crate compiles) | Globally enabled surfaces. Set, it can only narrow that set, and an unknown name fails boot. A capability's `surfaces()` can only narrow it further. With neither `http` nor `cli` set, the nine routes are not registered; the MCP route follows `mcp` alone |
 | `CAPABILITIES_VALIDATE_OUTPUT` | `true` | Validate output against its schema. A failure returns `output_invalid` |
 | `CAPABILITIES_IDEMPOTENCY_TTL_HOURS` | `24` | How long a completed idempotency row is kept |
 
@@ -173,6 +174,39 @@ SELECT * FROM capability_idempotency
 WHERE status = 'processing' AND capability = 'create-invoice' AND idempotency_key = '<key>';
 ```
 
+## Queued jobs
+
+`CapabilityBus::dispatch` queues a call to run later, on the `job` surface as `Caller::Job`:
+
+```rust
+let bus = laravel::resolve::<CapabilityBus<User>>().await?;
+let key = bus
+    .dispatch("create-invoice", &user, json!({ "amount": 100 }), None)
+    .await?;
+```
+
+- It pushes a `CapabilityJob` (`capability`, `user_id`, `input`, `idempotency_key`) onto the app's default queue, as the job `capabilities.invoke`. The payload is plain JSON. `CapabilityJob` is `#[non_exhaustive]`: build one with `CapabilityJob::new(capability, user_id, input)` and `.with_key(key)`.
+- It checks only that the capability exists and that a given key is valid. It does not authorize, check surfaces or validate input: the job does all of that when it runs, so a permission revoked in between denies it.
+- It picks the key as `invoke_value` does: the `idempotency_key` argument when non-empty, else a string `idempotency_key` field of the input, else a new UUID for a mutating capability, else none. The field is removed from the queued input either way. Every attempt of the job reuses the key, and `dispatch` returns it. Two dispatches with the same key run `run` once.
+- It needs `.sql(..)` but no Cargo feature: without `.sql(..)`, `dispatch` answers `not_configured`.
+- It answers a `DispatchError`, with the `failure` and the `idempotency_key`. Only a job the queue refused has a key, and its failure is `internal`, retryable. To retry, dispatch again with that key: a push that reached the queue after all and its retry then share the key, so `run` runs once.
+
+When the job runs, it loads the user with the `UserLoader` given to `.sql(..)`, by the `user_id` it stored, and calls the bus as `Caller::Job` with the stored key. The run writes the usual audit line.
+
+The job stores the dispatching user's `Actor::actor_id` as `user_id`, so the `UserLoader` must find each user by their `actor_id`. A user found whose `actor_id` is another id fails the job with `JobError::UserMismatch`, before `authorize`.
+
+| Outcome | What the job does |
+|---|---|
+| Success | Done |
+| The user no longer exists, or has another `actor_id` | Fails, with no retry |
+| A retryable failure stored under the job's key (`internal` from a mutating `run`) | Fails, with no retry (`JobError::Stored`). The key replays the stored failure on every attempt and never runs `run` again. The failure says the call may have partly run: check what it did, then dispatch it again with a new key |
+| Any other retryable failure (`internal` from a read-only `run`, a `processing` key's `conflict`), or the user loader errors | Goes back on the queue and runs again with the same key. A read-only `run` runs again; a mutation that already completed replays its stored outcome |
+| Any other failure (`forbidden`, `validation_failed`, a domain error, …) | Fails, with no retry |
+
+`JobError` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm.
+
+The job runs at most 3 times. A key left `processing` by a crash keeps answering a retryable `conflict` (see [Idempotency and stuck keys](#idempotency-and-stuck-keys)), so the job stops after its third attempt. The second attempt waits 10 seconds and the third a minute, so a short outage, or a key that another worker still holds `processing` for the same call, has time to clear. A job that fails for good logs `capability job failed` at error level, with the capability, the user id, the key and the error.
+
 ## MCP server
 
 With the `mcp` feature and the `mcp` surface on, `POST /api/{prefix}/mcp` is an MCP server over Streamable HTTP. It is stateless: each POST carries one JSON-RPC 2.0 message and gets one JSON answer, with no session and no SSE stream. It needs no MCP SDK.
@@ -190,7 +224,7 @@ Issue the client a token with `laravel capabilities:token <user-id> --name=<n> -
 
 ## Caller
 
-The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) or from server code (`Caller::Web`, `Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
+The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) or from server code (`Caller::Web`, `Caller::Http`, `Caller::Cli`, `Caller::Artisan` passed to `CapabilityBus::invoke`). `capabilities:run` is always `artisan`, and a queued `CapabilityJob` is always `job`. The `X-Capabilities-Caller` header is ignored, so a client can never pick its own caller.
 
 | Surface | Caller | Who passes it |
 |---|---|---|
@@ -198,9 +232,11 @@ The caller comes from the token row (`cli`, `http`, or `mcp` with the feature) o
 | `http` | `Caller::Http` | A token whose row says `http`, or server code |
 | `cli` | `Caller::Cli` | A token whose row says `cli` (the Go CLI), or server code |
 | `artisan` | `Caller::Artisan` | `capabilities:run`, or server code |
+| `job` | `Caller::Job` | A `CapabilityJob` queued with `CapabilityBus::dispatch`. No token row can say `job` |
 | `mcp` | `Caller::Mcp` | A token whose row says `mcp`, at the MCP endpoint only. Needs the `mcp` feature |
 
 - `web` lets `authorize` tell a signed-in browser from a token holder, for example so that only a browser may create a token. It needs no Cargo feature and is always compiled. It is Rust-only: PHP web code calls capabilities as `http`. It adds no HTTP API routes or cases, and `contract/wire/v1` is unchanged. A capability's effective surfaces include `web` wherever it is on, so the `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`) lists `web` first, as `capabilities:list` does, although no token can call it. Treat that array as an open set of names.
+- `job` is always compiled and in the default surfaces, so a capability that keeps the default `surfaces()` can be dispatched. Only server code calls `dispatch`, and the job re-runs `authorize` as `Caller::Job`. Leave `job` out of a capability's `surfaces()`, or out of `CAPABILITIES_SURFACES`, to refuse it.
 - `Caller` is `#[non_exhaustive]`, because later releases add surfaces. A `match` on it outside this crate needs a wildcard arm.
 
 ## Errors from `run`
