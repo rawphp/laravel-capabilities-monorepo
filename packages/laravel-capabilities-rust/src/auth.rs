@@ -30,6 +30,15 @@ pub trait TokenResolver<U>: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<ResolvedToken<U>>, StoreError>>;
 }
 
+/// The token in an `Authorization` header: the `Bearer` scheme in any case, whitespace, then
+/// the token, trimmed. `None` for another scheme or an empty token. The HTTP API and the MCP
+/// server both read the header with it.
+pub(crate) fn bearer(header: &str) -> Option<&str> {
+    let (scheme, token) = header.trim().split_once(char::is_whitespace)?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+}
+
 /// SHA-256 hex of a token, the form a token store keeps.
 pub fn hash_token(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))

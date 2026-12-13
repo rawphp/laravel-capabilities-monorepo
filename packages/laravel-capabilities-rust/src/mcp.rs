@@ -8,14 +8,13 @@
 
 use std::sync::Arc;
 
-use laravel::axum::body::Body;
 use laravel::axum::extract::Request as RawRequest;
 use laravel::axum::http::Request as HttpRequest;
 use laravel::http::{IntoResponse, Json, Method, Request, Response, StatusCode, header};
 use laravel::routing::Router;
 use serde_json::{Map, Value, json};
 
-use crate::auth::TokenResolver;
+use crate::auth::{TokenResolver, bearer};
 use crate::bridge;
 use crate::bus::CapabilityBus;
 use crate::capability::{Actor, internal};
@@ -83,8 +82,11 @@ impl<U: Actor> McpServer<U> {
             ));
         }
         let (parts, body) = request.into_parts();
-        let unread = Request::from_http(HttpRequest::from_parts(parts.clone(), Body::empty()));
-        let user = match unread.bearer_token() {
+        let header = parts.headers.get(header::AUTHORIZATION);
+        let user = match header
+            .and_then(|value| value.to_str().ok())
+            .and_then(bearer)
+        {
             None => return unauthenticated(),
             Some(token) => match self.tokens.resolve(token).await {
                 Ok(Some((user, Caller::Mcp))) => user,
@@ -157,23 +159,29 @@ impl<U: Actor> McpServer<U> {
         }
     }
 
-    /// Every capability the `mcp` surface allows, in registration order.
+    /// Every capability the `mcp` surface allows, in registration order. MCP requires an
+    /// `inputSchema` of type `object`, so a capability whose input is not an object is no tool.
     fn tools(&self) -> Value {
         let tools: Vec<Value> = self
             .bus
             .registry()
             .entries()
             .filter(|entry| entry.effective_surfaces().allows(Caller::Mcp))
-            .map(|entry| {
-                let mut schema = entry.input_schema().clone();
+            .filter_map(|entry| {
+                let mut schema = match entry.input_schema() {
+                    Value::Object(schema) if schema.get("type") == Some(&json!("object")) => {
+                        schema.clone()
+                    }
+                    _ => return None,
+                };
                 if entry.mutates() {
                     with_key_property(&mut schema);
                 }
-                json!({
+                Some(json!({
                     "name": entry.name(),
                     "description": entry.description(),
                     "inputSchema": schema,
-                })
+                }))
             })
             .collect();
         json!({ "tools": tools })
@@ -199,11 +207,17 @@ impl<U: Actor> McpServer<U> {
                 .invoke_value(&name, user, Caller::Mcp, arguments, None)
                 .await
             {
-                Ok(invoked) => json!({
-                    "content": [{ "type": "text", "text": invoked.data.to_string() }],
-                    "structuredContent": invoked.data,
-                    "isError": false,
-                }),
+                Ok(invoked) => {
+                    let mut result = json!({
+                        "content": [{ "type": "text", "text": invoked.data.to_string() }],
+                        "isError": false,
+                    });
+                    // MCP requires `structuredContent` to be an object; other output is text alone.
+                    if invoked.data.is_object() {
+                        result["structuredContent"] = invoked.data;
+                    }
+                    result
+                }
                 Err(failure) => json!({
                     "content": [{ "type": "text", "text": failure_text(&failure) }],
                     "isError": true,
@@ -230,10 +244,7 @@ fn initialize(params: &Value) -> Value {
 }
 
 /// Add the optional `idempotency_key` property a mutating capability takes.
-fn with_key_property(schema: &mut Value) {
-    let Value::Object(schema) = schema else {
-        return;
-    };
+fn with_key_property(schema: &mut Map<String, Value>) {
     let properties = schema
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));

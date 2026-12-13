@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::auth::{ResolvedToken, TokenResolver};
+use crate::auth::{ResolvedToken, TokenResolver, bearer};
 use crate::bus::{CapabilityBus, Invoked};
 use crate::capability::{Actor, internal};
 use crate::error::{ErrorCode, Failure, Violation};
@@ -251,29 +251,17 @@ impl<U: Actor> Api<U> {
         &self,
         request: &ApiRequest,
     ) -> Result<Option<ResolvedToken<U>>, Failure> {
-        let Some(header) = request.header("authorization") else {
+        let Some(token) = request.header("authorization").and_then(bearer) else {
             return Ok(None);
         };
-        let Some((scheme, token)) = header.trim().split_once(char::is_whitespace) else {
-            return Ok(None);
-        };
-        let token = token.trim();
-        if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
-            return Ok(None);
-        }
         self.tokens.resolve(token).await.map_err(internal)
     }
 }
 
-/// Whether a token whose row names `caller` works on this API. An `mcp` token works only at
-/// the MCP server, so here it is answered as an unknown token.
+/// Whether a token whose row names `caller` works on this API: only `cli` and `http` do. Any
+/// other caller a resolver returns, `mcp` included, is answered as an unknown token.
 fn works_here(caller: Caller) -> bool {
-    #[cfg(feature = "mcp")]
-    if caller == Caller::Mcp {
-        return false;
-    }
-    let _ = caller;
-    true
+    matches!(caller, Caller::Cli | Caller::Http)
 }
 
 fn segments(path: &str) -> Vec<String> {
