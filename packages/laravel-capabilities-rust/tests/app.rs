@@ -902,13 +902,15 @@ async fn a_job_that_fails_for_good_is_logged_by_its_failed_hook() {
 }
 
 /// An in-memory queue driver, so a real `queue:work` can run jobs with no database: each
-/// reservation counts as an attempt, and a release puts the job straight back.
+/// reservation counts as an attempt, and a release puts the job straight back but records the
+/// delay it asked for.
 #[derive(Clone, Default)]
 struct MemoryQueue(Arc<std::sync::Mutex<MemoryState>>);
 
 #[derive(Default)]
 struct MemoryState {
     pending: std::collections::VecDeque<(String, u32)>,
+    releases: Vec<std::time::Duration>,
     refuse: bool,
 }
 
@@ -921,6 +923,10 @@ impl MemoryQueue {
 
     fn len(&self) -> usize {
         self.0.lock().unwrap().pending.len()
+    }
+
+    fn releases(&self) -> Vec<std::time::Duration> {
+        self.0.lock().unwrap().releases.clone()
     }
 }
 
@@ -987,11 +993,11 @@ impl laravel::queue::ReservedJob for MemoryJob {
 
     async fn release(
         &self,
-        _delay: std::time::Duration,
+        delay: std::time::Duration,
     ) -> laravel::Result<laravel::queue::Reservation> {
-        self.state
-            .lock()
-            .unwrap()
+        let mut state = self.state.lock().unwrap();
+        state.releases.push(delay);
+        state
             .pending
             .push_back((self.payload.clone(), self.attempts));
         Ok(laravel::queue::Reservation::Held)
@@ -1062,6 +1068,14 @@ async fn a_worker_runs_a_retrying_job_three_times_then_fails_it_and_logs() {
         users.lookups(),
         ["1", "1", "1"],
         "three attempts, then no more"
+    );
+    assert_eq!(
+        queue.releases(),
+        [
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(60)
+        ],
+        "each retry waits a growing backoff, so a short outage or a held key can clear"
     );
     assert_eq!(queue.len(), 0, "the failed job left the queue");
     let failed = Log::errors()
