@@ -10,7 +10,9 @@ use crate::error::{ErrorCode, Failure, RUN_INTERNAL_MESSAGE, STORED_INTERNAL_MES
 use crate::idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, StoredOutcome,
 };
+use crate::job::{BusInvoker, CapabilityJob, JobInvoker, JobQueue, not_configured};
 use crate::registry::Registry;
+use crate::sql::UserLoader;
 use crate::surface::Caller;
 
 /// The body field that may carry the idempotency key when no explicit key is given.
@@ -24,11 +26,12 @@ pub struct Invoked {
     pub idempotent_replay: bool,
 }
 
-/// Invokes capabilities by name or by type. Cheap to clone; clones share the registry and
-/// the store.
+/// Invokes capabilities by name or by type, or queues a call with [`CapabilityBus::dispatch`].
+/// Cheap to clone; clones share the registry, the store and the job queue.
 pub struct CapabilityBus<U> {
     registry: Arc<Registry<U>>,
     store: Arc<dyn IdempotencyStore>,
+    jobs: Option<Arc<dyn JobQueue>>,
 }
 
 impl<U> Clone for CapabilityBus<U> {
@@ -36,6 +39,7 @@ impl<U> Clone for CapabilityBus<U> {
         Self {
             registry: self.registry.clone(),
             store: self.store.clone(),
+            jobs: self.jobs.clone(),
         }
     }
 }
@@ -45,11 +49,73 @@ impl<U: Actor> CapabilityBus<U> {
         Self {
             registry: Arc::new(registry),
             store,
+            jobs: None,
         }
+    }
+
+    /// Queue [`dispatch`](Self::dispatch)ed calls on `jobs`. The provider passes the app's
+    /// default queue when it has [`sql`](crate::CapabilitiesServiceProvider::sql).
+    pub fn with_jobs(mut self, jobs: Arc<dyn JobQueue>) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// The invoker a [`CapabilityJob`] runs through: this bus, with users found by `users`.
+    pub fn job_invoker(&self, users: Arc<dyn UserLoader<U>>) -> Arc<dyn JobInvoker> {
+        Arc::new(BusInvoker {
+            bus: self.clone(),
+            users,
+        })
     }
 
     pub fn registry(&self) -> &Registry<U> {
         &self.registry
+    }
+
+    /// Queue a call of `name` as `user`, to run later as [`Caller::Job`]. Returns the key every
+    /// attempt reuses: `idempotency_key` when non-empty, else a new one for a mutating
+    /// capability, else none.
+    ///
+    /// Only the name and the key are checked here. `authorize`, the surface check and input
+    /// validation run when the job does, so a permission revoked in between denies it.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unknown name, `validation_failed` for a bad key, `not_configured`
+    /// without a job queue, and `internal` (retryable) when the queue refuses the job.
+    pub async fn dispatch(
+        &self,
+        name: &str,
+        user: &U,
+        input: Value,
+        idempotency_key: Option<&str>,
+    ) -> Result<Option<String>, Failure> {
+        let Some(entry) = self.registry.get(name) else {
+            return Err(unknown(name));
+        };
+        let Some(jobs) = &self.jobs else {
+            return Err(not_configured());
+        };
+        let key = match idempotency_key.filter(|key| !key.is_empty()) {
+            Some(key) if !valid_key(key) => return Err(invalid(vec![bad_key()])),
+            Some(key) => Some(key.to_string()),
+            None if entry.mutates() => Some(
+                uuid::Builder::from_random_bytes(rand::random())
+                    .into_uuid()
+                    .to_string(),
+            ),
+            None => None,
+        };
+        let job = CapabilityJob {
+            capability: name.to_string(),
+            user_id: user.actor_id(),
+            input,
+            idempotency_key: key.clone(),
+        };
+        jobs.push(job)
+            .await
+            .map_err(|error| internal(error).with_retryable(true))?;
+        Ok(key)
     }
 
     /// Invoke `C` with typed input. The input is serialized and runs the same pipeline as
@@ -78,10 +144,7 @@ impl<U: Actor> CapabilityBus<U> {
         idempotency_key: Option<&str>,
     ) -> Result<Invoked, Failure> {
         let Some(entry) = self.registry.get(name) else {
-            return Err(Failure::new(
-                ErrorCode::NotFound,
-                format!("Unknown capability \"{name}\"."),
-            ));
+            return Err(unknown(name));
         };
         let actor_type = user.actor_type().to_string();
         let actor_id = user.actor_id();
@@ -206,12 +269,23 @@ fn resolve_key(input: &mut Value, explicit: Option<&str>) -> Result<Option<Strin
         None => from_body,
     };
     match key {
-        Some(key) if !valid_key(&key) => Err(invalid(vec![Violation::new(
-            BODY_KEY,
-            "The idempotency key must be 1 to 128 characters from A-Z, a-z, 0-9, '.', '_', ':' and '-'.",
-        )])),
+        Some(key) if !valid_key(&key) => Err(invalid(vec![bad_key()])),
         key => Ok(key),
     }
+}
+
+fn bad_key() -> Violation {
+    Violation::new(
+        BODY_KEY,
+        "The idempotency key must be 1 to 128 characters from A-Z, a-z, 0-9, '.', '_', ':' and '-'.",
+    )
+}
+
+fn unknown(name: &str) -> Failure {
+    Failure::new(
+        ErrorCode::NotFound,
+        format!("Unknown capability \"{name}\"."),
+    )
 }
 
 fn valid_key(key: &str) -> bool {

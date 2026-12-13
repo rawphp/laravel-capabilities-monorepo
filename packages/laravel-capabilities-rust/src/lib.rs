@@ -20,6 +20,7 @@ mod console;
 mod error;
 mod idempotency;
 mod in_memory;
+mod job;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 mod laravel_db;
 #[cfg(feature = "mcp")]
@@ -40,6 +41,7 @@ pub use idempotency::{
     Claim, IdempotencyIdentity, IdempotencyRow, IdempotencyStore, InMemoryIdempotencyStore,
     StoredOutcome,
 };
+pub use job::{CapabilityJob, JobError, JobInvoker, JobQueue};
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 pub use laravel_db::LaravelDb;
 pub use provider::{CapabilitiesServiceProvider, Mount};

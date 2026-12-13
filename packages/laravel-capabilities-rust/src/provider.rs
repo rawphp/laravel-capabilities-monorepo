@@ -18,6 +18,7 @@ use crate::console::{
 };
 use crate::error::BootError;
 use crate::idempotency::{IdempotencyStore, InMemoryIdempotencyStore};
+use crate::job::{JobInvoker, LaravelQueue};
 #[cfg(feature = "mcp")]
 use crate::mcp::McpServer;
 use crate::registry::{Registry, RegistryBuilder, RegistryConfig};
@@ -134,7 +135,10 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             .unwrap_or_else(|| self.memory_tokens.clone());
         #[cfg(feature = "mcp")]
         crate::mcp::warn_default_tools(&registry);
-        let bus = CapabilityBus::new(registry, store.clone());
+        let mut bus = CapabilityBus::new(registry, store.clone());
+        if self.sql.is_some() {
+            bus = bus.with_jobs(Arc::new(LaravelQueue));
+        }
         let prefix = bridge::normalize_prefix(&config.prefix);
         #[cfg(feature = "mcp")]
         let mcp = surfaces
@@ -163,6 +167,9 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             }
         };
         app.instance(mount.bus.clone());
+        if let Some((_, users)) = &self.sql {
+            app.instance_as::<dyn JobInvoker>(mount.bus.job_invoker(users.clone()));
+        }
         let backend = ProviderBackend::new(
             mount.bus.clone(),
             mount.store.clone(),
