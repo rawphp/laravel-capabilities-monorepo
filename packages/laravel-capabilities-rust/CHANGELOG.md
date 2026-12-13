@@ -21,9 +21,13 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   is a JSON object; it serializes to the Anthropic Messages API `tools` shape. Listing does not
   run `authorize`, and `user` is reserved for per-user filtering. A mutating capability's schema
   gains the optional `idempotency_key` property, as on MCP. `CapabilityBus::call_tool(user,
-  name, arguments)` runs the full pipeline as `Caller::Agent`. No token row can say `agent`:
-  `capabilities:token --caller=agent` is refused. With the feature on, a capability that keeps
-  the default `surfaces()` is on `agent`.
+  name, arguments)` runs the full pipeline as `Caller::Agent`, and
+  `CapabilityBus::call_tool_with_key(user, name, arguments, idempotency_key)` takes the app's
+  own key, such as the Messages API `tool_use.id`, which wins over the model's
+  `idempotency_key`. No token row can say `agent`: `capabilities:token --caller=agent` is
+  refused. With the feature on, a capability that keeps the default `surfaces()` is on `agent`,
+  and boot logs a warning naming each such capability. The MCP boot warning now carries
+  `surface = "mcp"`, and the agent one `surface = "agent"`.
 - **`web` surface and `Caller::Web`** (`Surfaces::WEB`, wire name `web`). Only server code
   passes it, from an app's session-authenticated web handler, so `authorize` can tell a
   signed-in browser from a token holder. No token row can say `web`:

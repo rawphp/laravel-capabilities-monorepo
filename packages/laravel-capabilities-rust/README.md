@@ -231,16 +231,18 @@ let bus = laravel::resolve::<CapabilityBus<User>>().await?;
 let user = Arc::new(user);
 // The `tools` array of an Anthropic Messages API request.
 let tools = serde_json::to_value(bus.tools(user.clone()))?;
-// ... the model answers with a tool call: a `name` and an `input` object.
-let result = bus.call_tool(user, &name, input).await;
+// ... the model answers with a `tool_use` block: an `id`, a `name` and an `input` object.
+// Its `id` is the idempotency key, so a tool call the app replays runs `run` once.
+let result = bus.call_tool_with_key(user, &name, input, Some(&id)).await;
 ```
 
 - `CapabilityBus::tools(user)` returns a `ToolDefinition` (`name`, `description`, `input_schema`) for each capability whose effective surfaces include `agent` and whose input is a JSON object, in registration order. It serializes to an entry of the Anthropic Messages API `tools` array. That API requires an object schema, so a capability with any other input (`()`, a list, a string) is not listed, although `call_tool` still runs it by name. A mutating capability's schema gains an optional `idempotency_key` string, as on MCP.
 - Listing does not run `authorize`, so the list can name a tool that `call_tool` then refuses for this user. `user` is reserved for filtering the list per user and is not read yet.
 - `CapabilityBus::call_tool(user, name, arguments)` runs the full pipeline as `Caller::Agent`: surface check, schema validation, `authorize`, idempotency, `run`, output validation and the audit line. A string `idempotency_key` in `arguments` is the key and is removed before validation, so a call the model retries with the same key runs `run` once. It answers `Result<Invoked, Failure>`: give the model the output data, or the failure's code and message, as the tool result.
+- `CapabilityBus::call_tool_with_key(user, name, arguments, idempotency_key)` is `call_tool` with the app's own key. For a mutating tool, pass the Messages API `tool_use.id`: the model may send no key, and the app may replay a turn. The app's key wins over an `idempotency_key` in `arguments`, which is still removed. With `None` or an empty key, the one in `arguments` is the fallback. A key that is not 1 to 128 of `A-Z a-z 0-9 . _ : -` fails validation before `authorize`.
 - No token row can say `agent` and no route serves it, so only server code reaches it.
 
-**Turning on the feature puts capabilities that keep the default `surfaces()` on `agent`.** As with `mcp`, that default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set. Such a capability is a tool that `call_tool` runs whenever its `authorize` lets `Caller::Agent` through. Return the surfaces each capability should have from `surfaces()`, or leave `agent` out of `CAPABILITIES_SURFACES`.
+**Turning on the feature puts capabilities that keep the default `surfaces()` on `agent`.** As with `mcp`, that default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set. Such a capability is a tool that `call_tool` runs whenever its `authorize` lets `Caller::Agent` through. Return the surfaces each capability should have from `surfaces()`, or leave `agent` out of `CAPABILITIES_SURFACES`. At boot, the crate logs one warning naming each capability, read-only or not, that is an agent tool only because of the default.
 
 ## Caller
 
