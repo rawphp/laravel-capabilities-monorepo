@@ -180,8 +180,8 @@ With the `mcp` feature and the `mcp` surface on, `POST /api/{prefix}/mcp` is an 
 - Only a token whose row says `mcp` authenticates. Any other token, or none, gets 401 with `WWW-Authenticate: Bearer` before the body is read. The HTTP API answers an `mcp` token `unauthenticated` on every route.
 - `GET` and `DELETE` answer 405.
 - `initialize` answers the protocol version the client asked for when it is `2025-03-26` or `2025-06-18`, else `2025-06-18`. `notifications/initialized` and any other notification get 202 with no body. `ping` answers `{}`.
-- `tools/list` lists each capability whose effective surfaces include `mcp`, with `name`, `description` and `inputSchema`. A mutating capability's schema gains an optional `idempotency_key` string, which `tools/call` passes to the bus as the key.
-- `tools/call` invokes the bus as `Caller::Mcp`. Success is one text item holding the output JSON, plus `structuredContent`. A failure, an unknown tool included, is a result with `isError: true` and a text item holding `{code, message, violations}`.
+- `tools/list` lists each capability whose effective surfaces include `mcp` and whose input is a JSON object, with `name`, `description` and `inputSchema`. MCP requires an object schema, so a capability with any other input (`()`, a list, a string) is not a tool. A mutating capability's schema gains an optional `idempotency_key` string, which `tools/call` passes to the bus as the key.
+- `tools/call` invokes the bus as `Caller::Mcp`. Success is one text item holding the output JSON, plus `structuredContent` when the output is a JSON object (MCP allows nothing else there). A failure, an unknown tool included, is a result with `isError: true` and a text item holding `{code, message, violations}`.
 - An unknown method is `-32601`, a body that is not JSON is `-32700`, a message that is not a JSON-RPC 2.0 request is `-32600`, and bad `tools/call` params are `-32602`.
 
 Issue the client a token with `laravel capabilities:token <user-id> --name=<n> --caller=mcp`.
@@ -225,4 +225,4 @@ cargo test --features mysql,postgres,sqlite,mcp
 cargo llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex 'src/laravel_db\.rs' --fail-under-lines 95
 ```
 
-Tests are unit tests against in-memory stores and a fake `Db`, with no database and no server. The single exception is `tests/app.rs`, which boots an in-process app with no network or SQL. The wire contract this crate replays lives in `tests/fixtures/wire/v1/`, synced from the monorepo's `contract/wire/v1` ([source](https://github.com/rawphp/laravel-capabilities-monorepo/tree/main/contract/wire/v1)).
+Tests are unit tests against in-memory stores and a fake `Db`, with no database and no server. The exceptions are `tests/app.rs` and `tests/mcp.rs` (feature `mcp`), which boot an in-process app with no network or SQL. The wire contract this crate replays lives in `tests/fixtures/wire/v1/`, synced from the monorepo's `contract/wire/v1` ([source](https://github.com/rawphp/laravel-capabilities-monorepo/tree/main/contract/wire/v1)).
