@@ -1,5 +1,6 @@
 //! The bus: the one pipeline every entry point runs.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,8 +74,13 @@ impl<U: Actor> CapabilityBus<U> {
     }
 
     /// Queue a call of `name` as `user`, to run later as [`Caller::Job`]. Returns the key every
-    /// attempt reuses: `idempotency_key` when non-empty, else a new one for a mutating
-    /// capability, else none.
+    /// attempt reuses, picked as [`invoke_value`](Self::invoke_value) picks it:
+    /// `idempotency_key` when non-empty, else a string `idempotency_key` field of the input,
+    /// else a new one for a mutating capability, else none. The field is removed from the
+    /// queued input either way.
+    ///
+    /// The job stores `user.actor_id()` and, when it runs, loads the user with the provider's
+    /// `UserLoader` by that id, so the two must agree (see [`JobError::UserMismatch`]).
     ///
     /// Only the name and the key are checked here. `authorize`, the surface check and input
     /// validation run when the job does, so a permission revoked in between denies it.
@@ -82,23 +88,26 @@ impl<U: Actor> CapabilityBus<U> {
     /// # Errors
     ///
     /// `not_found` for an unknown name, `validation_failed` for a bad key, `not_configured`
-    /// without a job queue, and `internal` (retryable) when the queue refuses the job.
+    /// without a job queue, and `internal` (retryable) when the queue refuses the job. A refused
+    /// job's error carries the key it would have run with: dispatch again with that key, so the
+    /// call cannot run twice if the refused push reached the queue after all.
+    ///
+    /// [`JobError::UserMismatch`]: crate::JobError::UserMismatch
     pub async fn dispatch(
         &self,
         name: &str,
         user: &U,
-        input: Value,
+        mut input: Value,
         idempotency_key: Option<&str>,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Option<String>, DispatchError> {
         let Some(entry) = self.registry.get(name) else {
-            return Err(unknown(name));
+            return Err(unknown(name).into());
         };
         let Some(jobs) = &self.jobs else {
-            return Err(not_configured());
+            return Err(not_configured().into());
         };
-        let key = match idempotency_key.filter(|key| !key.is_empty()) {
-            Some(key) if !valid_key(key) => return Err(invalid(vec![bad_key()])),
-            Some(key) => Some(key.to_string()),
+        let key = match resolve_key(&mut input, idempotency_key)? {
+            Some(key) => Some(key),
             None if entry.mutates() => Some(
                 uuid::Builder::from_random_bytes(rand::random())
                     .into_uuid()
@@ -106,16 +115,18 @@ impl<U: Actor> CapabilityBus<U> {
             ),
             None => None,
         };
-        let job = CapabilityJob {
-            capability: name.to_string(),
-            user_id: user.actor_id(),
-            input,
-            idempotency_key: key.clone(),
+        let job = CapabilityJob::new(name, user.actor_id(), input);
+        let job = match &key {
+            Some(key) => job.with_key(key),
+            None => job,
         };
-        jobs.push(job)
-            .await
-            .map_err(|error| internal(error).with_retryable(true))?;
-        Ok(key)
+        match jobs.push(job).await {
+            Ok(()) => Ok(key),
+            Err(error) => Err(DispatchError {
+                failure: internal(error).with_retryable(true),
+                idempotency_key: key,
+            }),
+        }
     }
 
     /// Invoke `C` with typed input. The input is serialized and runs the same pipeline as
@@ -140,8 +151,24 @@ impl<U: Actor> CapabilityBus<U> {
         name: &str,
         user: Arc<U>,
         caller: Caller,
+        input: Value,
+        idempotency_key: Option<&str>,
+    ) -> Result<Invoked, Failure> {
+        self.invoke_settling(name, user, caller, input, idempotency_key, &mut false)
+            .await
+    }
+
+    /// [`invoke_value`](Self::invoke_value), which also sets `settled` once the outcome is held
+    /// under the idempotency key: the call claimed the key, so its outcome is stored, or it
+    /// replayed a stored one. A retry with the same key then only replays that outcome.
+    pub(crate) async fn invoke_settling(
+        &self,
+        name: &str,
+        user: Arc<U>,
+        caller: Caller,
         mut input: Value,
         idempotency_key: Option<&str>,
+        settled: &mut bool,
     ) -> Result<Invoked, Failure> {
         let Some(entry) = self.registry.get(name) else {
             return Err(unknown(name));
@@ -181,9 +208,13 @@ impl<U: Actor> CapabilityBus<U> {
             Some(key) if entry.mutates() => {
                 let identity = IdempotencyIdentity::new(&actor_type, &actor_id, name, key);
                 match self.store.claim(&identity, &prepared.hash).await {
-                    Ok(Claim::Claimed) => Some(identity),
+                    Ok(Claim::Claimed) => {
+                        *settled = true;
+                        Some(identity)
+                    }
                     Ok(Claim::Lost(row)) => {
                         let outcome = replay(row, &prepared.hash, identity.key())?;
+                        *settled = true;
                         audit(&cx, &actor_type, &actor_id, &outcome, true);
                         return outcome.map(|data| Invoked {
                             data,
@@ -251,6 +282,39 @@ impl<U: Actor> CapabilityBus<U> {
             data,
             idempotent_replay: false,
         })
+    }
+}
+
+/// Why [`CapabilityBus::dispatch`] queued nothing: the failure, and the key the job would have
+/// run with. Only a job the queue refused has a key; pass it to the next `dispatch` so a push
+/// that reached the queue after all and its retry share it and run once.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DispatchError {
+    pub failure: Failure,
+    pub idempotency_key: Option<String>,
+}
+
+impl fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.failure.fmt(f)
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
+impl From<Failure> for DispatchError {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            idempotency_key: None,
+        }
+    }
+}
+
+impl From<DispatchError> for Failure {
+    fn from(error: DispatchError) -> Self {
+        error.failure
     }
 }
 

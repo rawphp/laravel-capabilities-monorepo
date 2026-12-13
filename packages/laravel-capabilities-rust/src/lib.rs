@@ -33,7 +33,7 @@ mod surface;
 
 pub use api::{API_VERSION, Api, ApiRequest, ApiResponse};
 pub use auth::{InMemoryTokenResolver, ResolvedToken, TokenResolver, hash_token};
-pub use bus::{CapabilityBus, Invoked};
+pub use bus::{CapabilityBus, DispatchError, Invoked};
 pub use capability::{Actor, Capability, Decision, Invocation};
 pub use config::CapabilitiesConfig;
 pub use error::{BootError, DomainError, ErrorCode, Failure, StoreError, Violation};
