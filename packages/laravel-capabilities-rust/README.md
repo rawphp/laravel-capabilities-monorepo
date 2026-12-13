@@ -185,19 +185,25 @@ let key = bus
     .await?;
 ```
 
-- It pushes a `CapabilityJob` (`capability`, `user_id`, `input`, `idempotency_key`) onto the app's default queue, as the job `capabilities.invoke`. The payload is plain JSON.
+- It pushes a `CapabilityJob` (`capability`, `user_id`, `input`, `idempotency_key`) onto the app's default queue, as the job `capabilities.invoke`. The payload is plain JSON. `CapabilityJob` is `#[non_exhaustive]`: build one with `CapabilityJob::new(capability, user_id, input)` and `.with_key(key)`.
 - It checks only that the capability exists and that a given key is valid. It does not authorize, check surfaces or validate input: the job does all of that when it runs, so a permission revoked in between denies it.
-- It returns the key every attempt of the job reuses: the one you passed, else a new UUID for a mutating capability, else none.
-- It needs `.sql(..)` but no Cargo feature: without `.sql(..)`, `dispatch` answers `not_configured`. A queue that refuses the job answers `internal`, retryable.
+- It picks the key as `invoke_value` does: the `idempotency_key` argument when non-empty, else a string `idempotency_key` field of the input, else a new UUID for a mutating capability, else none. The field is removed from the queued input either way. Every attempt of the job reuses the key, and `dispatch` returns it. Two dispatches with the same key run `run` once.
+- It needs `.sql(..)` but no Cargo feature: without `.sql(..)`, `dispatch` answers `not_configured`.
+- It answers a `DispatchError`, with the `failure` and the `idempotency_key`. Only a job the queue refused has a key, and its failure is `internal`, retryable. To retry, dispatch again with that key: a push that reached the queue after all and its retry then share the key, so `run` runs once.
 
-When the job runs, it loads the user with the `UserLoader` given to `.sql(..)` and calls the bus as `Caller::Job` with the stored key. The run writes the usual audit line.
+When the job runs, it loads the user with the `UserLoader` given to `.sql(..)`, by the `user_id` it stored, and calls the bus as `Caller::Job` with the stored key. The run writes the usual audit line.
+
+The job stores the dispatching user's `Actor::actor_id` as `user_id`, so the `UserLoader` must find each user by their `actor_id`. A user found whose `actor_id` is another id fails the job with `JobError::UserMismatch`, before `authorize`.
 
 | Outcome | What the job does |
 |---|---|
 | Success | Done |
-| The user no longer exists | Fails, with no retry |
-| A retryable failure, or the user loader errors | Goes back on the queue and runs again with the same key, so a mutation that already ran replays its stored outcome |
+| The user no longer exists, or has another `actor_id` | Fails, with no retry |
+| A retryable failure stored under the job's key (`internal` from a mutating `run`) | Fails, with no retry (`JobError::Stored`). The key replays the stored failure on every attempt and never runs `run` again. The failure says the call may have partly run: check what it did, then dispatch it again with a new key |
+| Any other retryable failure (`internal` from a read-only `run`, a `processing` key's `conflict`), or the user loader errors | Goes back on the queue and runs again with the same key. A read-only `run` runs again; a mutation that already completed replays its stored outcome |
 | Any other failure (`forbidden`, `validation_failed`, a domain error, …) | Fails, with no retry |
+
+`JobError` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm.
 
 The job runs at most 3 times. A key left `processing` by a crash keeps answering a retryable `conflict` (see [Idempotency and stuck keys](#idempotency-and-stuck-keys)), so the job stops after its third attempt. A job that fails for good logs `capability job failed` at error level, with the capability, the user id, the key and the error.
 

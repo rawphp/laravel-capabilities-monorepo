@@ -97,11 +97,14 @@ To run a capability later, dispatch it instead of writing your own job that call
 let key = bus
     .dispatch("create-invoice", &user, serde_json::to_value(&input)?, None)
     .await
-    .map_err(|failure| laravel::Error::msg(failure.to_string()))?;
+    .map_err(|error| laravel::Error::msg(error.to_string()))?;
 ```
 
 - `dispatch` checks only the name and the key. The job runs the whole pipeline as `Caller::Job` when it runs, `authorize` included, so a capability you dispatch needs `job` in its `surfaces()` and an `authorize` that lets `Caller::Job` through. The example above leaves `job` out, so add `Surfaces::JOB` before you dispatch it.
-- A mutating capability gets a new idempotency key when you pass none, and every retry of the job reuses it, so a retry never runs `run` twice. Keep the returned key if you need to find the call later.
+- A mutating capability gets a new idempotency key when you pass none (as an argument or as an `idempotency_key` field of the input), and every retry of the job reuses it, so a retry never runs `run` twice. Keep the returned key if you need to find the call later.
+- When the queue refuses the job, the `DispatchError` carries the key in `idempotency_key`. Dispatch again with that key, not a new one.
+- The job stores the user's `actor_id` and loads them by it with the provider's `UserLoader`, so the loader must find users by `actor_id`; otherwise the job fails with `JobError::UserMismatch`.
+- An `internal` failure from a mutating `run` is stored under the key, so the job fails at once instead of retrying (`JobError::Stored`). Check what it did, then dispatch again with a new key.
 - It needs `.sql(..)` on the provider; without it, `dispatch` answers `not_configured`.
 
 ## Checking
