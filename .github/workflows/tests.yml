@@ -154,13 +154,13 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo clippy (database features)
-        run: cargo clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
+        run: cargo clippy --all-targets --features mysql,postgres,sqlite,mcp,agent -- -D warnings
 
       - name: cargo test
         run: cargo test
 
       - name: cargo test (database features)
-        run: cargo test --features mysql,postgres,sqlite,mcp
+        run: cargo test --features mysql,postgres,sqlite,mcp,agent
 
       # Line coverage of the crate with the database and mcp features on; fails below 95% (AGENTS.md).
       # The allowlist holds exactly one file: the adapter that implements the crate's `Db`
@@ -168,7 +168,7 @@ jobs:
       - name: cargo llvm-cov (coverage floor)
         env:
           COVERAGE_ALLOWLIST: 'src/laravel_db\.rs'
-        run: cargo llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
+        run: cargo llvm-cov --features mysql,postgres,sqlite,mcp,agent --ignore-filename-regex "$COVERAGE_ALLOWLIST" --fail-under-lines 95
 
   # The crate as apps install it: the split's mirror of packages/laravel-capabilities-rust
   # (tests/ stripped, outside the monorepo) built as a Cargo git dependency. The split
