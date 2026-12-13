@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use laravel_capabilities::prelude::*;
 use laravel_capabilities::{
-    BootError, CapabilityBus, ErrorCode, InMemoryIdempotencyStore, RegistryBuilder, RegistryConfig,
-    ToolDefinition,
+    BootError, CapabilitiesConfig, CapabilitiesServiceProvider, CapabilityBus, ErrorCode,
+    InMemoryIdempotencyStore, RegistryBuilder, RegistryConfig, ToolDefinition,
 };
 use serde_json::{Value, json};
 
@@ -460,6 +460,218 @@ async fn call_tool_still_runs_a_capability_that_is_no_tool() {
         .unwrap();
     assert_eq!(invoked.data, json!({ "count": 1 }));
     assert_eq!(probe.runs("agent-no-input"), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `call_tool_with_key`: the app's own key for a tool call.
+// ---------------------------------------------------------------------------------------------
+
+/// A Messages API `tool_use` id, which an app already holds for each tool call.
+const TOOL_USE_ID: &str = "toolu_01A09q90qw90lq917835lq9";
+
+#[tokio::test]
+async fn call_tool_with_key_runs_a_replayed_tool_use_once_when_the_model_sent_no_key() {
+    // The app's worker crashes after `run` and before it saves the tool result, then replays
+    // the same tool_use. The model left out `idempotency_key`; the tool_use id still holds it.
+    let (bus, probe) = bus(None);
+    let first = bus
+        .call_tool_with_key(
+            user(1),
+            "agent-count",
+            json!({ "name": "a" }),
+            Some(TOOL_USE_ID),
+        )
+        .await
+        .unwrap();
+    let again = bus
+        .call_tool_with_key(
+            user(1),
+            "agent-count",
+            json!({ "name": "a" }),
+            Some(TOOL_USE_ID),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.data, json!({ "count": 1 }));
+    assert!(!first.idempotent_replay);
+    assert_eq!(again.data, json!({ "count": 1 }));
+    assert!(again.idempotent_replay);
+    assert_eq!(probe.runs("agent-count"), 1);
+
+    let audits = Log::audits();
+    assert_eq!(audits.last().unwrap().str_field("caller"), Some("agent"));
+}
+
+#[tokio::test]
+async fn the_apps_key_wins_over_the_models_key() {
+    let (bus, probe) = bus(None);
+    bus.call_tool_with_key(
+        user(1),
+        "agent-count",
+        json!({ "name": "a", "idempotency_key": "model-1" }),
+        Some(TOOL_USE_ID),
+    )
+    .await
+    .unwrap();
+    // The same tool_use with another model key replays: the model's key is dropped, not hashed.
+    let replay = bus
+        .call_tool_with_key(
+            user(1),
+            "agent-count",
+            json!({ "name": "a", "idempotency_key": "model-2" }),
+            Some(TOOL_USE_ID),
+        )
+        .await
+        .unwrap();
+    assert!(replay.idempotent_replay);
+    // The model's key was never claimed, so a call under it runs.
+    let fresh = bus
+        .call_tool(
+            user(1),
+            "agent-count",
+            json!({ "name": "a", "idempotency_key": "model-1" }),
+        )
+        .await
+        .unwrap();
+    assert!(!fresh.idempotent_replay);
+    assert_eq!(probe.runs("agent-count"), 2);
+}
+
+#[tokio::test]
+async fn without_the_apps_key_the_models_key_is_the_fallback() {
+    let (bus, probe) = bus(None);
+    let arguments = json!({ "name": "a", "idempotency_key": "model-1" });
+    for _ in 0..2 {
+        bus.call_tool_with_key(user(1), "agent-count", arguments.clone(), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(probe.runs("agent-count"), 1);
+
+    // With no key at all, each call runs.
+    for _ in 0..2 {
+        bus.call_tool_with_key(user(1), "agent-count", json!({ "name": "a" }), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(probe.runs("agent-count"), 3);
+}
+
+#[tokio::test]
+async fn a_bad_app_key_fails_validation_before_authorize() {
+    let (bus, probe) = bus(None);
+    let failure = bus
+        .call_tool_with_key(
+            user(1),
+            "agent-count",
+            json!({ "name": "a" }),
+            Some("not a key"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ValidationFailed);
+    assert_eq!(failure.violations[0].field, "idempotency_key");
+    assert_eq!(probe.runs("authorize"), 0);
+    assert_eq!(probe.total_runs(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP and agent stay apart when both are compiled.
+// ---------------------------------------------------------------------------------------------
+
+/// Read-only, on `mcp` alone.
+#[cfg(feature = "mcp")]
+struct McpOnly(Arc<Probe>);
+
+#[cfg(feature = "mcp")]
+impl Capability<User> for McpOnly {
+    const NAME: &'static str = "mcp-only";
+    const DESCRIPTION: &'static str = "Read-only. On MCP alone.";
+    type Input = MessageInput;
+    type Output = MessageOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::MCP
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &MessageInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: MessageInput,
+    ) -> Result<MessageOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Ok(MessageOutput {
+            message: input.message,
+        })
+    }
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn an_mcp_only_capability_is_no_agent_tool_and_call_tool_refuses_it() {
+    let probe = Arc::new(Probe::default());
+    let registry = RegistryBuilder::<User>::new()
+        .add(McpOnly(probe.clone()))
+        .add(AgentEcho(probe.clone()))
+        .build(&RegistryConfig::default())
+        .expect("the registry boots");
+    let bus = CapabilityBus::new(registry, Arc::new(InMemoryIdempotencyStore::new()));
+    assert_eq!(names(&bus.tools(user(1))), ["agent-echo"]);
+    let failure = bus
+        .call_tool(user(1), "mcp-only", json!({ "message": "hi" }))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Forbidden);
+    assert_eq!(
+        failure.message,
+        "Capability \"mcp-only\" is not available on the agent surface."
+    );
+    assert_eq!(probe.total_runs(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The boot warning for tools on `agent` by default.
+// ---------------------------------------------------------------------------------------------
+
+/// The `capabilities` field of each `agent` warning that mounting a provider with
+/// `default-write`, `agent-echo` and `agent-no-input` writes, for `surfaces` in config
+/// (`None`: the default).
+fn agent_default_tool_warnings(surfaces: Option<&[&str]>) -> Vec<String> {
+    let probe = Arc::new(Probe::default());
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(DefaultWrite(probe.clone()))
+        .add(AgentEcho(probe.clone()))
+        .add(AgentNoInput(probe));
+    let mut config = CapabilitiesConfig::default();
+    if let Some(surfaces) = surfaces {
+        config.surfaces = surfaces.iter().map(|name| name.to_string()).collect();
+    }
+    let before = Log::warnings().len();
+    provider.mount(&config).expect("mounts");
+    Log::warnings()[before..]
+        .iter()
+        .filter(|line| line.str_field("surface") == Some("agent"))
+        .filter_map(|line| line.str_field("capabilities").map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn boot_warns_about_each_tool_on_agent_only_by_default() {
+    // `agent-echo` and `agent-no-input` name `agent` themselves, so neither is named.
+    assert_eq!(agent_default_tool_warnings(None), ["default-write"]);
+}
+
+#[test]
+fn boot_does_not_warn_when_config_leaves_agent_off() {
+    assert!(agent_default_tool_warnings(Some(&["http", "cli"])).is_empty());
 }
 
 #[test]

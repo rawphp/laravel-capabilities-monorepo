@@ -998,3 +998,68 @@ fn boot_warns_about_each_tool_on_mcp_only_by_default() {
 fn boot_does_not_warn_when_config_leaves_mcp_off() {
     assert!(default_tool_warnings(&["http", "cli"]).is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// MCP and agent stay apart when both are compiled.
+// ---------------------------------------------------------------------------------------------
+
+/// Read-only, on `agent` alone.
+#[cfg(feature = "agent")]
+struct AgentOnly(Arc<Probe>);
+
+#[cfg(feature = "agent")]
+impl Capability<User> for AgentOnly {
+    const NAME: &'static str = "agent-only";
+    const DESCRIPTION: &'static str = "Read-only. On agent alone.";
+    type Input = MessageInput;
+    type Output = MessageOutput;
+
+    fn surfaces() -> Surfaces {
+        Surfaces::AGENT
+    }
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &MessageInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        input: MessageInput,
+    ) -> Result<MessageOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Ok(MessageOutput {
+            message: input.message,
+        })
+    }
+}
+
+#[cfg(feature = "agent")]
+#[tokio::test]
+async fn an_agent_only_capability_is_no_mcp_tool_and_tools_call_refuses_it() {
+    let probe = Arc::new(Probe::default());
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(AgentOnly(probe.clone()))
+        .add(McpEcho(probe.clone()));
+    let token = provider.in_memory_tokens().issue(user(1), "mcp", None);
+    let app = boot(provider);
+    let answer = result(&app, &token, json!(2), "tools/list", json!({})).await;
+    let names: Vec<&str> = answer["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["mcp-echo"]);
+    let forbidden = failure(&call(&app, &token, "agent-only", json!({ "message": "hi" })).await);
+    assert_eq!(forbidden["code"], "forbidden");
+    assert_eq!(
+        forbidden["message"],
+        "Capability \"agent-only\" is not available on the mcp surface."
+    );
+    assert_eq!(probe.total_runs(), 0);
+}
