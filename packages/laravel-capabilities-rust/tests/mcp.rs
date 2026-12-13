@@ -344,14 +344,14 @@ fn every_surface_includes_mcp_and_config_names_it_after_job() {
         | Surfaces::JOB
         | Surfaces::MCP;
     let names = vec!["web", "http", "cli", "artisan", "job", "mcp"];
-    let known = "web, http, cli, artisan, job and mcp";
     // `agent` follows `mcp` when both features are on.
     #[cfg(feature = "agent")]
-    let (all, names, known) = (
-        all | Surfaces::AGENT,
-        [names, vec!["agent"]].concat(),
-        "web, http, cli, artisan, job, mcp and agent",
-    );
+    let (all, names) = (all | Surfaces::AGENT, [names, vec!["agent"]].concat());
+    let known = if cfg!(feature = "agent") {
+        "web, http, cli, artisan, job, mcp and agent"
+    } else {
+        "web, http, cli, artisan, job and mcp"
+    };
     assert_eq!(Surfaces::all(), all);
     assert_eq!(Surfaces::all().names(), names);
     assert_eq!(Surfaces::from_names(["mcp"]).unwrap(), Surfaces::MCP);

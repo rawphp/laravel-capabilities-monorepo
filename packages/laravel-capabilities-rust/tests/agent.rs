@@ -461,3 +461,25 @@ async fn call_tool_still_runs_a_capability_that_is_no_tool() {
     assert_eq!(invoked.data, json!({ "count": 1 }));
     assert_eq!(probe.runs("agent-no-input"), 1);
 }
+
+#[test]
+fn the_agent_feature_pulls_in_no_llm_client() {
+    // The feature only compiles the surface: an app brings its own model client.
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        .expect("reads Cargo.toml");
+    assert!(
+        manifest.lines().any(|line| line.trim() == "agent = []"),
+        "the agent feature enables no dependency"
+    );
+    let dependencies = manifest
+        .split("\n[dependencies]\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .expect("a [dependencies] table");
+    for client in ["anthropic", "openai", "llm", "genai", "ollama"] {
+        assert!(
+            !dependencies.to_lowercase().contains(client),
+            "{client} is no dependency"
+        );
+    }
+}
