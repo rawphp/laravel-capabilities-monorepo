@@ -64,8 +64,9 @@ impl CapabilityJob {
 }
 
 // Three attempts at most: a key left `processing` by a crash answers a retryable `conflict` for
-// ever, so the job must stop retrying it.
-#[job(name = "capabilities.invoke", tries = 3)]
+// ever, so the job must stop retrying it. The second attempt waits 10 seconds and the third a
+// minute, so a short outage or a key another worker still holds `processing` can clear first.
+#[job(name = "capabilities.invoke", tries = 3, backoff = [10.seconds(), 1.minutes()])]
 impl CapabilityJob {
     /// A retryable error goes back to the queue, which runs the job again with the same key; any
     /// other error fails the job for good.
