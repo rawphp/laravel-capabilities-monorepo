@@ -132,6 +132,8 @@ impl<U: Actor> CapabilitiesServiceProvider<U> {
             .tokens
             .clone()
             .unwrap_or_else(|| self.memory_tokens.clone());
+        #[cfg(feature = "mcp")]
+        crate::mcp::warn_default_tools(&registry);
         let bus = CapabilityBus::new(registry, store.clone());
         let prefix = bridge::normalize_prefix(&config.prefix);
         #[cfg(feature = "mcp")]

@@ -162,6 +162,72 @@ impl Capability<User> for McpNames {
     }
 }
 
+/// Mutating, on every surface: it keeps the default `surfaces()`.
+struct DefaultWrite;
+
+impl Capability<User> for DefaultWrite {
+    const NAME: &'static str = "default-write";
+    const DESCRIPTION: &'static str = "Mutating. Keeps the default surfaces.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
+/// Read-only, on every surface.
+struct DefaultRead;
+
+impl Capability<User> for DefaultRead {
+    const NAME: &'static str = "default-read";
+    const DESCRIPTION: &'static str = "Read-only. Keeps the default surfaces.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
+/// Mutating, on every surface, with an input that is not an object, so it is no MCP tool.
+struct DefaultNoInput;
+
+impl Capability<User> for DefaultNoInput {
+    const NAME: &'static str = "default-no-input";
+    const DESCRIPTION: &'static str = "Mutating. Takes no input.";
+    type Input = ();
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &()) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(&self, _cx: &Invocation<User>, _input: ()) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput { count: 0 })
+    }
+}
+
 /// One token per caller, for user 1.
 struct Tokens {
     mcp: String,
@@ -738,6 +804,7 @@ async fn bad_json_rpc_answers_its_error_codes() {
     assert_eq!(unknown["id"], 5);
 
     for params in [
+        r#"[]"#,
         r#"{}"#,
         r#"{"name":1}"#,
         r#"{"name":"mcp-echo","arguments":[]}"#,
@@ -883,4 +950,45 @@ async fn an_output_that_is_not_an_object_is_text_alone() {
         serde_json::from_str::<Value>(text).unwrap(),
         json!(["a", "a"])
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The boot warning for mutating tools on MCP by default.
+// ---------------------------------------------------------------------------------------------
+
+/// The `capabilities` field of each warning that mounting a provider with the `default-*`
+/// capabilities and `mcp-count` writes, for `surfaces` in config.
+fn default_tool_warnings(surfaces: &[&str]) -> Vec<String> {
+    let probe = Arc::new(Probe::default());
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(DefaultWrite)
+        .add(DefaultRead)
+        .add(DefaultNoInput)
+        .add(McpCount(probe));
+    let before = Log::warnings().len();
+    provider
+        .mount(&CapabilitiesConfig {
+            surfaces: surfaces.iter().map(|name| name.to_string()).collect(),
+            ..CapabilitiesConfig::default()
+        })
+        .unwrap();
+    Log::warnings()[before..]
+        .iter()
+        .filter_map(|line| line.str_field("capabilities").map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn boot_warns_about_each_mutating_tool_on_mcp_only_by_default() {
+    // `mcp-count` lists `mcp` itself, `default-read` is read-only and `default-no-input` is no
+    // tool, so only `default-write` is named.
+    assert_eq!(
+        default_tool_warnings(&["web", "http", "cli", "artisan", "mcp"]),
+        ["default-write"]
+    );
+}
+
+#[test]
+fn boot_does_not_warn_when_config_leaves_mcp_off() {
+    assert!(default_tool_warnings(&["http", "cli"]).is_empty());
 }

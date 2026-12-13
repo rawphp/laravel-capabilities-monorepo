@@ -177,6 +177,8 @@ WHERE status = 'processing' AND capability = 'create-invoice' AND idempotency_ke
 
 With the `mcp` feature and the `mcp` surface on, `POST /api/{prefix}/mcp` is an MCP server over Streamable HTTP. It is stateless: each POST carries one JSON-RPC 2.0 message and gets one JSON answer, with no session and no SSE stream. It needs no MCP SDK.
 
+**Turning on the feature exposes capabilities that keep the default `surfaces()`.** That default is every surface the crate compiles, and `CAPABILITIES_SURFACES` defaults to the same set, so with the `mcp` feature every such capability becomes an MCP tool that any `mcp` token holder can call, as long as its `authorize` lets `Caller::Mcp` through. An `authorize` written for the older callers, with a `_ => Allow` arm or a `caller != Caller::Web` check, lets it through. Before you turn the feature on, return the surfaces each capability should have from `surfaces()`, or leave `mcp` out of `CAPABILITIES_SURFACES`. At boot, the crate logs one warning naming each mutating capability that is a tool only because of the default.
+
 - Only a token whose row says `mcp` authenticates. Any other token, or none, gets 401 with `WWW-Authenticate: Bearer` before the body is read. The HTTP API answers an `mcp` token `unauthenticated` on every route.
 - `GET` and `DELETE` answer 405.
 - `initialize` answers the protocol version the client asked for when it is `2025-03-26` or `2025-06-18`, else `2025-06-18`. `notifications/initialized` and any other notification get 202 with no body. `ping` answers `{}`.

@@ -19,7 +19,8 @@ use crate::bridge;
 use crate::bus::CapabilityBus;
 use crate::capability::{Actor, internal};
 use crate::error::{ErrorCode, Failure, Violation};
-use crate::surface::Caller;
+use crate::registry::{CapabilityEntry, Registry};
+use crate::surface::{Caller, Surfaces};
 
 /// The protocol versions the server speaks, oldest first. The last is the default.
 const PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2025-06-18"];
@@ -46,6 +47,43 @@ impl<U> Clone for McpServer<U> {
             tokens: self.tokens.clone(),
             path: self.path.clone(),
         }
+    }
+}
+
+/// The input schema of a capability the `mcp` surface allows, or `None` when it is no tool. MCP
+/// requires an `inputSchema` of type `object`, so a capability whose input is not an object is
+/// no tool.
+fn tool_schema<U>(entry: &CapabilityEntry<U>) -> Option<&Map<String, Value>> {
+    match entry.input_schema() {
+        Value::Object(schema)
+            if entry.effective_surfaces().allows(Caller::Mcp)
+                && schema.get("type") == Some(&json!("object")) =>
+        {
+            Some(schema)
+        }
+        _ => None,
+    }
+}
+
+/// Warn once at boot naming each mutating tool that is on MCP only because it keeps the default
+/// `surfaces()`, which is every surface the crate compiles. The spec makes MCP part of that
+/// default, so turning the feature on puts such a capability on MCP with no change to it.
+pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
+    let names: Vec<&str> = registry
+        .entries()
+        .filter(|entry| {
+            entry.mutates() && entry.surfaces() == Surfaces::all() && tool_schema(entry).is_some()
+        })
+        .map(CapabilityEntry::name)
+        .collect();
+    if !names.is_empty() {
+        tracing::warn!(
+            capabilities = names.join(", ").as_str(),
+            "capabilities: these mutating capabilities are MCP tools because they keep the \
+             default `surfaces()`, which includes `mcp` with the `mcp` feature; return the \
+             surfaces each one should have from `surfaces()`, or leave `mcp` out of \
+             `CAPABILITIES_SURFACES`"
+        );
     }
 }
 
@@ -159,21 +197,14 @@ impl<U: Actor> McpServer<U> {
         }
     }
 
-    /// Every capability the `mcp` surface allows, in registration order. MCP requires an
-    /// `inputSchema` of type `object`, so a capability whose input is not an object is no tool.
+    /// Every tool, in registration order: see [`tool_schema`].
     fn tools(&self) -> Value {
         let tools: Vec<Value> = self
             .bus
             .registry()
             .entries()
-            .filter(|entry| entry.effective_surfaces().allows(Caller::Mcp))
             .filter_map(|entry| {
-                let mut schema = match entry.input_schema() {
-                    Value::Object(schema) if schema.get("type") == Some(&json!("object")) => {
-                        schema.clone()
-                    }
-                    _ => return None,
-                };
+                let mut schema = tool_schema(entry)?.clone();
                 if entry.mutates() {
                     with_key_property(&mut schema);
                 }

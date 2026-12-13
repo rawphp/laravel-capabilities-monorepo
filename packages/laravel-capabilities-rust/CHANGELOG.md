@@ -38,6 +38,9 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   `isError` tool result holding `{code, message, violations}`. Only a token whose caller is `mcp`
   authenticates there (`capabilities:token --caller=mcp`), and the HTTP API answers an `mcp`
   token `unauthenticated` on every route. `GET` and `DELETE` on the endpoint answer 405.
+  The default `surfaces()` and the default `CAPABILITIES_SURFACES` include `mcp` with the
+  feature, so turning it on makes every capability that keeps those defaults an MCP tool. Boot
+  logs one warning naming each mutating capability that is a tool only for that reason.
 
 ### Changed
 
