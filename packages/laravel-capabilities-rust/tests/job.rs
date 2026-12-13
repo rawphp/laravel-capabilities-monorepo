@@ -128,19 +128,49 @@ impl Capability<User> for JobRefused {
     }
 }
 
-/// The queue `dispatch` pushes to: keeps every job, or refuses them all.
+/// Read-only, on every surface: `run` fails with `internal`, which is retryable.
+struct JobFlaky(Arc<Probe>);
+
+impl Capability<User> for JobFlaky {
+    const NAME: &'static str = "job-flaky";
+    const DESCRIPTION: &'static str = "Read-only. run fails with internal.";
+    type Input = NameInput;
+    type Output = CountOutput;
+
+    fn mutates() -> bool {
+        false
+    }
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &NameInput) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(
+        &self,
+        _cx: &Invocation<User>,
+        _input: NameInput,
+    ) -> Result<CountOutput, DomainError> {
+        self.0.bump(Self::NAME);
+        Err(DomainError::internal("the cache is down"))
+    }
+}
+
+/// The queue `dispatch` pushes to: keeps every job, or refuses the next few.
 #[derive(Default)]
 struct Queue {
     jobs: Mutex<Vec<CapabilityJob>>,
-    refuse: bool,
+    refusals: Mutex<usize>,
 }
 
 impl Queue {
     fn refusing() -> Arc<Self> {
-        Arc::new(Self {
-            refuse: true,
-            ..Self::default()
-        })
+        let queue = Self::default();
+        queue.refuse_next(usize::MAX);
+        Arc::new(queue)
+    }
+
+    fn refuse_next(&self, pushes: usize) {
+        *self.refusals.lock().unwrap() = pushes;
     }
 
     fn jobs(&self) -> Vec<CapabilityJob> {
@@ -156,7 +186,9 @@ impl Queue {
 
 impl JobQueue for Queue {
     fn push(&self, job: CapabilityJob) -> BoxFuture<'_, Result<(), StoreError>> {
-        let pushed = if self.refuse {
+        let mut refusals = self.refusals.lock().unwrap();
+        let pushed = if *refusals > 0 {
+            *refusals -= 1;
             Err(StoreError::new("the jobs table is gone"))
         } else {
             self.jobs.lock().unwrap().push(job);
@@ -191,6 +223,7 @@ fn setup_with(config: &RegistryConfig) -> Setup {
         .add(JobCount(probe.clone(), seen.clone()))
         .add(JobEcho(probe.clone()))
         .add(JobBroken(probe.clone()))
+        .add(JobFlaky(probe.clone()))
         .add(RefHttpOnly(probe.clone()))
         .add(JobRefused(probe.clone()));
     let h = harness_with(builder, config, probe.clone());
@@ -214,11 +247,10 @@ fn name() -> Value {
 }
 
 fn job(capability: &str, user_id: &str, key: Option<&str>) -> CapabilityJob {
-    CapabilityJob {
-        capability: capability.to_string(),
-        user_id: user_id.to_string(),
-        input: name(),
-        idempotency_key: key.map(str::to_string),
+    let queued = CapabilityJob::new(capability, user_id, name());
+    match key {
+        Some(key) => queued.with_key(key),
+        None => queued,
     }
 }
 
@@ -351,7 +383,8 @@ async fn dispatch_rejects_a_bad_key_and_queues_nothing() {
         .bus
         .dispatch("job-count", &User { id: 1 }, name(), Some("no spaces"))
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .failure;
     assert_eq!(failure.code, ErrorCode::ValidationFailed);
     assert_eq!(failure.violations[0].field, "idempotency_key");
     assert!(s.queue.jobs().is_empty());
@@ -364,7 +397,8 @@ async fn dispatch_of_an_unknown_capability_is_not_found_and_queues_nothing() {
         .bus
         .dispatch("nope", &User { id: 1 }, name(), None)
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .failure;
     assert_eq!(failure.code, ErrorCode::NotFound);
     assert!(s.queue.jobs().is_empty());
 }
@@ -382,7 +416,8 @@ async fn dispatch_without_a_job_queue_is_not_configured() {
         .bus
         .dispatch("job-count", &User { id: 1 }, name(), None)
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .failure;
     assert_eq!(failure.code, ErrorCode::NotConfigured);
     assert!(!failure.retryable);
     assert!(
@@ -402,12 +437,156 @@ async fn dispatch_answers_internal_when_the_queue_refuses_the_job() {
         probe,
     );
     let bus = h.bus.with_jobs(Queue::refusing());
-    let failure = bus
+    let error = bus
         .dispatch("job-count", &User { id: 1 }, name(), None)
         .await
         .unwrap_err();
+    assert_eq!(error.failure.code, ErrorCode::Internal);
+    assert!(error.failure.retryable);
+    assert!(error.to_string().contains("internal"), "{error}");
+    let failure: laravel_capabilities::Failure = error.into();
     assert_eq!(failure.code, ErrorCode::Internal);
-    assert!(failure.retryable);
+}
+
+#[tokio::test]
+async fn a_refused_dispatch_returns_its_key_and_a_retry_with_it_queues_the_same_key() {
+    let s = setup();
+    s.queue.refuse_next(1);
+    let error = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), None)
+        .await
+        .unwrap_err();
+    assert!(error.failure.retryable);
+    let key = error.idempotency_key.expect("the generated key comes back");
+    assert!(Uuid::parse_str(&key).is_ok(), "{key}");
+    assert!(s.queue.jobs().is_empty());
+
+    let retried = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), Some(&key))
+        .await
+        .unwrap();
+    assert_eq!(retried.as_deref(), Some(key.as_str()));
+    assert_eq!(
+        s.queue.only().idempotency_key.as_deref(),
+        Some(key.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_refused_dispatch_returns_the_key_it_was_given_or_none_for_read_only() {
+    let s = setup();
+    s.queue.refuse_next(2);
+    let given = s
+        .bus
+        .dispatch("job-count", &User { id: 1 }, name(), Some("order-9"))
+        .await
+        .unwrap_err();
+    assert_eq!(given.idempotency_key.as_deref(), Some("order-9"));
+    let read_only = s
+        .bus
+        .dispatch("job-echo", &User { id: 1 }, name(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(read_only.idempotency_key, None);
+}
+
+#[tokio::test]
+async fn dispatch_failures_before_the_push_return_no_key() {
+    let s = setup();
+    for error in [
+        s.bus
+            .dispatch("nope", &User { id: 1 }, name(), Some("order-1"))
+            .await
+            .unwrap_err(),
+        s.bus
+            .dispatch("job-count", &User { id: 1 }, name(), Some("no spaces"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.idempotency_key, None, "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn dispatch_takes_the_key_from_the_input_and_queues_the_input_without_it() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch(
+            "job-count",
+            &User { id: 1 },
+            json!({ "name": "Ada", "idempotency_key": "order-7" }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(key.as_deref(), Some("order-7"));
+    let queued = s.queue.only();
+    assert_eq!(queued.idempotency_key.as_deref(), Some("order-7"));
+    assert_eq!(queued.input, name(), "the key leaves the stored input");
+}
+
+#[tokio::test]
+async fn two_dispatches_with_the_same_input_key_run_the_capability_once() {
+    let s = setup();
+    for _ in 0..2 {
+        s.bus
+            .dispatch(
+                "job-count",
+                &User { id: 1 },
+                json!({ "name": "Ada", "idempotency_key": "order-8" }),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let jobs = s.queue.jobs();
+    assert_eq!(jobs.len(), 2);
+    let first = jobs[0].clone().execute(&*s.invoker).await.unwrap();
+    let second = jobs[1].clone().execute(&*s.invoker).await.unwrap();
+    assert!(!first.idempotent_replay);
+    assert!(second.idempotent_replay);
+    assert_eq!(s.probe.runs("job-count"), 1);
+}
+
+#[tokio::test]
+async fn dispatch_prefers_the_explicit_key_and_still_drops_the_input_key() {
+    let s = setup();
+    let key = s
+        .bus
+        .dispatch(
+            "job-count",
+            &User { id: 1 },
+            json!({ "name": "Ada", "idempotency_key": "from-body" }),
+            Some("explicit"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key.as_deref(), Some("explicit"));
+    assert_eq!(s.queue.only().input, name());
+}
+
+#[tokio::test]
+async fn dispatch_rejects_a_bad_or_empty_input_key_and_queues_nothing() {
+    let s = setup();
+    for bad in ["no spaces", ""] {
+        let failure = s
+            .bus
+            .dispatch(
+                "job-count",
+                &User { id: 1 },
+                json!({ "name": "Ada", "idempotency_key": bad }),
+                None,
+            )
+            .await
+            .unwrap_err()
+            .failure;
+        assert_eq!(failure.code, ErrorCode::ValidationFailed, "{bad:?}");
+        assert_eq!(failure.violations[0].field, "idempotency_key");
+    }
+    assert!(s.queue.jobs().is_empty());
 }
 
 #[tokio::test]
@@ -445,6 +624,31 @@ async fn a_job_for_a_user_who_no_longer_exists_fails_without_retry() {
     assert!(!error.retryable());
     assert!(error.to_string().contains("99"), "{error}");
     assert_eq!(s.probe.total_runs(), 0);
+}
+
+#[tokio::test]
+async fn a_job_whose_user_has_another_actor_id_fails_without_retry() {
+    let s = setup();
+    // The loader finds user 1 under another id: the audit line and the idempotency key would
+    // name actor "1", not the id the job stored.
+    s.users.alias("legacy-1", 1);
+    let error = job("job-count", "legacy-1", Some("k-alias"))
+        .execute(&*s.invoker)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, JobError::UserMismatch { user_id, actor_id }
+            if user_id == "legacy-1" && actor_id == "1"),
+        "{error:?}"
+    );
+    assert!(!error.retryable());
+    let text = error.to_string();
+    assert!(
+        text.contains("\"legacy-1\"") && text.contains("\"1\""),
+        "{text}"
+    );
+    assert_eq!(s.probe.total_runs(), 0);
+    assert!(s.seen.callers().is_empty(), "it never reaches authorize");
 }
 
 #[tokio::test]
@@ -520,14 +724,47 @@ async fn a_job_on_a_processing_key_answers_a_retryable_conflict() {
 }
 
 #[tokio::test]
-async fn a_job_whose_run_fails_internal_is_retryable_and_replays_on_retry() {
+async fn a_job_whose_mutating_run_fails_internal_fails_for_good_since_its_key_replays_it() {
     let s = setup();
     let queued = job("job-broken", "1", Some("k-broken"));
     let first = queued.clone().execute(&*s.invoker).await.unwrap_err();
-    assert!(first.retryable(), "{first:?}");
+    assert!(
+        !first.retryable(),
+        "a retry would only replay it: {first:?}"
+    );
+    assert!(
+        matches!(&first, JobError::Stored(failure) if failure.code == ErrorCode::Internal),
+        "{first:?}"
+    );
+    let text = first.to_string();
+    assert!(text.contains("internal"), "{text}");
+    assert!(text.contains("replays"), "{text}");
+
+    // Run again by hand, the key still replays the stored failure and never runs `run`.
     let second = queued.execute(&*s.invoker).await.unwrap_err();
-    assert_eq!(failure(second).code, ErrorCode::Internal);
+    assert!(!second.retryable(), "{second:?}");
+    assert!(
+        matches!(&second, JobError::Stored(failure) if failure.code == ErrorCode::Internal),
+        "{second:?}"
+    );
     assert_eq!(s.probe.runs("job-broken"), 1, "the stored outcome replays");
+}
+
+#[tokio::test]
+async fn a_job_whose_read_only_run_fails_internal_retries_and_runs_again() {
+    let s = setup();
+    s.bus
+        .dispatch("job-flaky", &User { id: 1 }, name(), None)
+        .await
+        .unwrap();
+    let queued = s.queue.only();
+    assert_eq!(queued.idempotency_key, None);
+    for attempt in 1..=2 {
+        let error = queued.clone().execute(&*s.invoker).await.unwrap_err();
+        assert!(error.retryable(), "{error:?}");
+        assert_eq!(failure(error).code, ErrorCode::Internal);
+        assert_eq!(s.probe.runs("job-flaky"), attempt, "each retry runs it");
+    }
 }
 
 #[tokio::test]
@@ -537,9 +774,10 @@ async fn a_job_whose_capability_fails_otherwise_fails_without_retry() {
         (job("job-refused", "1", Some("k-d")), ErrorCode::DomainError),
         (job("gone", "1", Some("k-g")), ErrorCode::NotFound),
         (
-            CapabilityJob {
-                input: json!({ "name": 7 }),
-                ..job("job-count", "1", Some("k-v"))
+            {
+                let mut queued = job("job-count", "1", Some("k-v"));
+                queued.input = json!({ "name": 7 });
+                queued
             },
             ErrorCode::ValidationFailed,
         ),
@@ -553,10 +791,8 @@ async fn a_job_whose_capability_fails_otherwise_fails_without_retry() {
 
 #[tokio::test]
 async fn a_capability_job_round_trips_through_json() {
-    let queued = CapabilityJob {
-        input: create_body(),
-        ..job("job-count", "1", Some("k-1"))
-    };
+    let mut queued = job("job-count", "1", Some("k-1"));
+    queued.input = create_body();
     let encoded = serde_json::to_value(&queued).unwrap();
     assert_eq!(
         encoded,

@@ -797,12 +797,7 @@ fn job_app(sql: bool) -> (Application, Arc<FakeUsers>) {
 }
 
 fn everywhere_job(user_id: &str) -> CapabilityJob {
-    CapabilityJob {
-        capability: "everywhere".to_string(),
-        user_id: user_id.to_string(),
-        input: json!({ "name": "x" }),
-        idempotency_key: Some("job-1".to_string()),
-    }
+    CapabilityJob::new("everywhere", user_id, json!({ "name": "x" })).with_key("job-1")
 }
 
 #[tokio::test]
@@ -839,7 +834,8 @@ async fn dispatch_without_sql_answers_not_configured_and_queues_nothing() {
         let failure = bus
             .dispatch("everywhere", &user(1), json!({ "name": "x" }), None)
             .await
-            .expect_err("no queue without sql");
+            .expect_err("no queue without sql")
+            .failure;
         assert_eq!(failure.code, ErrorCode::NotConfigured);
         queue.assert_nothing_pushed();
     })
@@ -1049,13 +1045,11 @@ async fn a_worker_runs_a_retrying_job_three_times_then_fails_it_and_logs() {
     let (app, users) = memory_job_app(queue.clone());
     users.fail();
     app.scope(async || {
-        CapabilityJob {
-            idempotency_key: Some("job-worker-tries".to_string()),
-            ..everywhere_job("1")
-        }
-        .dispatch()
-        .await
-        .expect("the memory queue takes the job");
+        everywhere_job("1")
+            .with_key("job-worker-tries")
+            .dispatch()
+            .await
+            .expect("the memory queue takes the job");
     })
     .await;
     assert_eq!(queue.len(), 1);
@@ -1092,8 +1086,12 @@ async fn dispatch_answers_a_retryable_internal_when_the_app_queue_refuses_the_jo
             .dispatch("everywhere", &user(1), json!({ "name": "x" }), None)
             .await
             .expect_err("the queue refuses the job");
-        assert_eq!(error.code, ErrorCode::Internal);
-        assert!(error.retryable);
+        assert_eq!(error.failure.code, ErrorCode::Internal);
+        assert!(error.failure.retryable);
+        assert!(
+            error.idempotency_key.is_none(),
+            "a read-only call has no key"
+        );
     })
     .await;
 }
