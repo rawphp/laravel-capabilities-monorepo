@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::error::BootError;
 
-/// A set of surfaces: `web`, `http`, `cli`, `artisan` and `job`, and `mcp` with the `mcp`
-/// feature.
+/// A set of surfaces: `web`, `http`, `cli`, `artisan` and `job`, `mcp` with the `mcp` feature
+/// and `agent` with the `agent` feature.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Surfaces(u8);
 
@@ -29,6 +29,10 @@ impl Surfaces {
     /// `mcp`.
     #[cfg(feature = "mcp")]
     pub const MCP: Surfaces = Surfaces(16);
+    /// The `agent` surface: an app's own assistant, through
+    /// [`CapabilityBus::call_tool`](crate::CapabilityBus::call_tool). No token resolves to it.
+    #[cfg(feature = "agent")]
+    pub const AGENT: Surfaces = Surfaces(64);
 
     const NAMED: &'static [(Surfaces, &'static str)] = &[
         (Surfaces::WEB, "web"),
@@ -38,6 +42,8 @@ impl Surfaces {
         (Surfaces::JOB, "job"),
         #[cfg(feature = "mcp")]
         (Surfaces::MCP, "mcp"),
+        #[cfg(feature = "agent")]
+        (Surfaces::AGENT, "agent"),
     ];
 
     /// Every surface this crate compiles.
@@ -75,7 +81,8 @@ impl Surfaces {
         self.contains(caller.surface())
     }
 
-    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`, `job`, then `mcp`.
+    /// The surface names in wire order: `web`, `http`, `cli`, `artisan`, `job`, then `mcp` and
+    /// `agent`.
     pub fn names(self) -> Vec<&'static str> {
         Self::NAMED
             .iter()
@@ -111,8 +118,8 @@ impl Surfaces {
     }
 }
 
-/// Every surface name in wire order, as prose: `web, http, cli, artisan and job`, or
-/// `web, http, cli, artisan, job and mcp` with the `mcp` feature.
+/// Every surface name in wire order, as prose: `web, http, cli, artisan and job`, followed by
+/// `mcp` and `agent` when their features are on, such as `web, http, cli, artisan, job and mcp`.
 pub(crate) fn known_surfaces() -> String {
     let mut names = Surfaces::all().names();
     let last = names.pop().unwrap_or_default();
@@ -167,6 +174,10 @@ pub enum Caller {
     /// The MCP server: a token whose row says `mcp`.
     #[cfg(feature = "mcp")]
     Mcp,
+    /// An app's own assistant, through
+    /// [`CapabilityBus::call_tool`](crate::CapabilityBus::call_tool). No token resolves to it.
+    #[cfg(feature = "agent")]
+    Agent,
 }
 
 impl Caller {
@@ -179,6 +190,8 @@ impl Caller {
             Caller::Job => "job",
             #[cfg(feature = "mcp")]
             Caller::Mcp => "mcp",
+            #[cfg(feature = "agent")]
+            Caller::Agent => "agent",
         }
     }
 
@@ -192,6 +205,8 @@ impl Caller {
             Caller::Job => Surfaces::JOB,
             #[cfg(feature = "mcp")]
             Caller::Mcp => Surfaces::MCP,
+            #[cfg(feature = "agent")]
+            Caller::Agent => Surfaces::AGENT,
         }
     }
 
@@ -204,7 +219,7 @@ impl Caller {
     };
 
     /// The caller a token row names. Only `cli` and `http` come from a token, and `mcp` with the
-    /// `mcp` feature; any other value, `web` and `job` included, fails closed.
+    /// `mcp` feature; any other value, `web`, `job` and `agent` included, fails closed.
     pub fn from_token_value(value: &str) -> Option<Caller> {
         match value {
             "cli" => Some(Caller::Cli),

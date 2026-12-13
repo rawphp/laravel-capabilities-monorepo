@@ -21,12 +21,10 @@ use crate::capability::{Actor, internal};
 use crate::error::{ErrorCode, Failure, Violation};
 use crate::registry::{CapabilityEntry, Registry};
 use crate::surface::{Caller, Surfaces};
+use crate::tool::tool_schema;
 
 /// The protocol versions the server speaks, oldest first. The last is the default.
 const PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2025-06-18"];
-
-/// The key pattern the bus accepts, as a tool's `idempotency_key` property advertises it.
-const KEY_PATTERN: &str = "^[A-Za-z0-9._:-]{1,128}$";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -50,28 +48,15 @@ impl<U> Clone for McpServer<U> {
     }
 }
 
-/// The input schema of a capability the `mcp` surface allows, or `None` when it is no tool. MCP
-/// requires an `inputSchema` of type `object`, so a capability whose input is not an object is
-/// no tool.
-fn tool_schema<U>(entry: &CapabilityEntry<U>) -> Option<&Map<String, Value>> {
-    match entry.input_schema() {
-        Value::Object(schema)
-            if entry.effective_surfaces().allows(Caller::Mcp)
-                && schema.get("type") == Some(&json!("object")) =>
-        {
-            Some(schema)
-        }
-        _ => None,
-    }
-}
-
 /// Warn once at boot naming each tool, read-only or not, that is on MCP only because it keeps
 /// the default `surfaces()`, which is every surface the crate compiles. The spec makes MCP part
 /// of that default, so turning the feature on puts such a capability on MCP with no change to it.
 pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
     let names: Vec<&str> = registry
         .entries()
-        .filter(|entry| entry.surfaces() == Surfaces::all() && tool_schema(entry).is_some())
+        .filter(|entry| {
+            entry.surfaces() == Surfaces::all() && tool_schema(entry, Caller::Mcp).is_some()
+        })
         .map(CapabilityEntry::name)
         .collect();
     if !names.is_empty() {
@@ -202,10 +187,7 @@ impl<U: Actor> McpServer<U> {
             .registry()
             .entries()
             .filter_map(|entry| {
-                let mut schema = tool_schema(entry)?.clone();
-                if entry.mutates() {
-                    with_key_property(&mut schema);
-                }
+                let schema = tool_schema(entry, Caller::Mcp)?;
                 Some(json!({
                     "name": entry.name(),
                     "description": entry.description(),
@@ -270,19 +252,6 @@ fn initialize(params: &Value) -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
     })
-}
-
-/// Add the optional `idempotency_key` property a mutating capability takes.
-fn with_key_property(schema: &mut Map<String, Value>) {
-    let properties = schema
-        .entry("properties")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Value::Object(properties) = properties {
-        properties.insert(
-            "idempotency_key".into(),
-            json!({ "type": "string", "pattern": KEY_PATTERN }),
-        );
-    }
 }
 
 /// A failure's code, message and violations, as the text of an `isError` result.
