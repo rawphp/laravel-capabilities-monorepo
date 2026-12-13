@@ -15,20 +15,20 @@ use crate::registry::Registry;
 use crate::surface::Caller;
 use crate::tool::{default_tools, tool_schema};
 
-/// Warn once at boot naming each tool that is on `agent` only because it keeps the default
-/// `surfaces()`, which is every surface the crate compiles. Turning the feature on, here or in
-/// any crate of the build since Cargo merges features, puts such a capability on the app's
-/// assistant with no change to it.
+/// Warn once at boot naming each capability, listed as a tool or not, that is on `agent` only
+/// because it keeps the default `surfaces()`, which is every surface the crate compiles. Turning
+/// the feature on, here or in any crate of the build since Cargo merges features, puts such a
+/// capability on the app's assistant with no change to it.
 pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
     let names = default_tools(registry, Caller::Agent);
     if !names.is_empty() {
         tracing::warn!(
             surface = "agent",
             capabilities = names.join(", ").as_str(),
-            "capabilities: these capabilities are agent tools because they keep the \
-             default `surfaces()`, which includes `agent` with the `agent` feature; return the \
-             surfaces each one should have from `surfaces()`, or leave `agent` out of \
-             `CAPABILITIES_SURFACES`"
+            "capabilities: these capabilities are on `agent`, as tools a tool call can run, \
+             because they keep the default `surfaces()`, which includes `agent` with the \
+             `agent` feature; return the surfaces each one should have from `surfaces()`, or \
+             leave `agent` out of `CAPABILITIES_SURFACES`"
         );
     }
 }

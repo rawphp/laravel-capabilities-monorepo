@@ -48,19 +48,20 @@ impl<U> Clone for McpServer<U> {
     }
 }
 
-/// Warn once at boot naming each tool, read-only or not, that is on MCP only because it keeps
-/// the default `surfaces()`, which is every surface the crate compiles. The spec makes MCP part
-/// of that default, so turning the feature on puts such a capability on MCP with no change to it.
+/// Warn once at boot naming each capability, read-only or not and listed or not, that is on MCP
+/// only because it keeps the default `surfaces()`, which is every surface the crate compiles.
+/// The spec makes MCP part of that default, so turning the feature on puts such a capability on
+/// MCP with no change to it.
 pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
     let names = default_tools(registry, Caller::Mcp);
     if !names.is_empty() {
         tracing::warn!(
             surface = "mcp",
             capabilities = names.join(", ").as_str(),
-            "capabilities: these capabilities are MCP tools because they keep the \
-             default `surfaces()`, which includes `mcp` with the `mcp` feature; return the \
-             surfaces each one should have from `surfaces()`, or leave `mcp` out of \
-             `CAPABILITIES_SURFACES`"
+            "capabilities: these capabilities are on `mcp`, as tools a tool call can run, \
+             because they keep the default `surfaces()`, which includes `mcp` with the \
+             `mcp` feature; return the surfaces each one should have from `surfaces()`, or \
+             leave `mcp` out of `CAPABILITIES_SURFACES`"
         );
     }
 }

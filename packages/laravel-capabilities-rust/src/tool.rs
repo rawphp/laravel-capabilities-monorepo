@@ -40,13 +40,17 @@ pub(crate) fn tool_schema<U>(
     Some(schema)
 }
 
-/// The names of the tools on `caller`'s surface only because they keep the default
+/// The names of the capabilities on `caller`'s surface only because they keep the default
 /// `surfaces()`, which is every surface the crate compiles, in registration order. Each tool
 /// surface warns about these at boot, since turning its feature on puts them on it unchanged.
+/// A capability whose input is not an object is named too: no tool list shows it, but a tool
+/// call runs any capability on the surface by name.
 pub(crate) fn default_tools<U>(registry: &Registry<U>, caller: Caller) -> Vec<&str> {
     registry
         .entries()
-        .filter(|entry| entry.surfaces() == Surfaces::all() && tool_schema(entry, caller).is_some())
+        .filter(|entry| {
+            entry.surfaces() == Surfaces::all() && entry.effective_surfaces().allows(caller)
+        })
         .map(CapabilityEntry::name)
         .collect()
 }
