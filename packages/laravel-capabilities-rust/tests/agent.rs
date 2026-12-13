@@ -130,6 +130,26 @@ impl Capability<User> for DefaultWrite {
     }
 }
 
+/// Mutating, keeping the default `surfaces()`, with no input: no tool to list, yet on `agent`.
+struct DefaultNoInput(Arc<Probe>);
+
+impl Capability<User> for DefaultNoInput {
+    const NAME: &'static str = "default-no-input";
+    const DESCRIPTION: &'static str = "Mutating. Takes no input. Keeps the default surfaces.";
+    type Input = ();
+    type Output = CountOutput;
+
+    async fn authorize(&self, _cx: &Invocation<User>, _input: &()) -> Decision {
+        Decision::Allow
+    }
+
+    async fn run(&self, _cx: &Invocation<User>, _input: ()) -> Result<CountOutput, DomainError> {
+        Ok(CountOutput {
+            count: self.0.bump(Self::NAME),
+        })
+    }
+}
+
 /// A bus over `agent-echo`, `agent-count`, `agent-no-input`, `default-write` and `ref-echo`
 /// (`http` and `cli` only), with `surfaces` as the global set (`None`: the default, every
 /// compiled surface).
@@ -649,7 +669,8 @@ fn agent_default_tool_warnings(surfaces: Option<&[&str]>) -> Vec<String> {
     let provider = CapabilitiesServiceProvider::<User>::new()
         .add(DefaultWrite(probe.clone()))
         .add(AgentEcho(probe.clone()))
-        .add(AgentNoInput(probe));
+        .add(AgentNoInput(probe.clone()))
+        .add(DefaultNoInput(probe));
     let mut config = CapabilitiesConfig::default();
     if let Some(surfaces) = surfaces {
         config.surfaces = surfaces.iter().map(|name| name.to_string()).collect();
@@ -666,7 +687,31 @@ fn agent_default_tool_warnings(surfaces: Option<&[&str]>) -> Vec<String> {
 #[test]
 fn boot_warns_about_each_tool_on_agent_only_by_default() {
     // `agent-echo` and `agent-no-input` name `agent` themselves, so neither is named.
-    assert_eq!(agent_default_tool_warnings(None), ["default-write"]);
+    // `default-no-input` is not listed by `tools`, but `call_tool` runs it, so it is named.
+    assert_eq!(
+        agent_default_tool_warnings(None),
+        ["default-write, default-no-input"]
+    );
+}
+
+#[tokio::test]
+async fn a_default_capability_with_no_input_is_no_listed_tool_yet_call_tool_runs_it() {
+    // The boot warning names it for this reason: the model can still call it by name.
+    let probe = Arc::new(Probe::default());
+    let bus = CapabilityBus::new(
+        RegistryBuilder::<User>::new()
+            .add(DefaultNoInput(probe.clone()))
+            .build(&RegistryConfig::default())
+            .expect("builds"),
+        Arc::new(InMemoryIdempotencyStore::new()),
+    );
+    assert!(bus.tools(user(1)).is_empty());
+    let invoked = bus
+        .call_tool(user(1), "default-no-input", Value::Null)
+        .await
+        .expect("runs");
+    assert_eq!(invoked.data, json!({ "count": 1 }));
+    assert_eq!(probe.runs("default-no-input"), 1);
 }
 
 #[test]

@@ -210,7 +210,8 @@ impl Capability<User> for DefaultRead {
     }
 }
 
-/// Mutating, on every surface, with an input that is not an object, so it is no MCP tool.
+/// Mutating, on every surface, with an input that is not an object: `tools/list` leaves it out,
+/// but it is on MCP.
 struct DefaultNoInput;
 
 impl Capability<User> for DefaultNoInput {
@@ -986,11 +987,11 @@ fn default_tool_warnings(surfaces: &[&str]) -> Vec<String> {
 
 #[test]
 fn boot_warns_about_each_tool_on_mcp_only_by_default() {
-    // Read-only or not, each tool that keeps the default is named. `mcp-count` lists `mcp`
-    // itself and `default-no-input` is no tool, so neither is.
+    // Read-only or not, listed or not, each capability that keeps the default is named, since
+    // `tools/call` takes any name. `mcp-count` lists `mcp` itself, so it is not named.
     assert_eq!(
         default_tool_warnings(&["web", "http", "cli", "artisan", "job", "mcp"]),
-        ["default-write, default-read"]
+        ["default-write, default-read, default-no-input"]
     );
 }
 
