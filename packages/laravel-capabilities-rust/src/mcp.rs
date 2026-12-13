@@ -65,21 +65,19 @@ fn tool_schema<U>(entry: &CapabilityEntry<U>) -> Option<&Map<String, Value>> {
     }
 }
 
-/// Warn once at boot naming each mutating tool that is on MCP only because it keeps the default
-/// `surfaces()`, which is every surface the crate compiles. The spec makes MCP part of that
-/// default, so turning the feature on puts such a capability on MCP with no change to it.
+/// Warn once at boot naming each tool, read-only or not, that is on MCP only because it keeps
+/// the default `surfaces()`, which is every surface the crate compiles. The spec makes MCP part
+/// of that default, so turning the feature on puts such a capability on MCP with no change to it.
 pub(crate) fn warn_default_tools<U>(registry: &Registry<U>) {
     let names: Vec<&str> = registry
         .entries()
-        .filter(|entry| {
-            entry.mutates() && entry.surfaces() == Surfaces::all() && tool_schema(entry).is_some()
-        })
+        .filter(|entry| entry.surfaces() == Surfaces::all() && tool_schema(entry).is_some())
         .map(CapabilityEntry::name)
         .collect();
     if !names.is_empty() {
         tracing::warn!(
             capabilities = names.join(", ").as_str(),
-            "capabilities: these mutating capabilities are MCP tools because they keep the \
+            "capabilities: these capabilities are MCP tools because they keep the \
              default `surfaces()`, which includes `mcp` with the `mcp` feature; return the \
              surfaces each one should have from `surfaces()`, or leave `mcp` out of \
              `CAPABILITIES_SURFACES`"

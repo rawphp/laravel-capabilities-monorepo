@@ -40,7 +40,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   token `unauthenticated` on every route. `GET` and `DELETE` on the endpoint answer 405.
   The default `surfaces()` and the default `CAPABILITIES_SURFACES` include `mcp` with the
   feature, so turning it on makes every capability that keeps those defaults an MCP tool. Boot
-  logs one warning naming each mutating capability that is a tool only for that reason.
+  logs one warning naming each capability, read-only or not, that is a tool only for that
+  reason.
 
 ### Changed
 
@@ -49,10 +50,12 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 - **Breaking:** `Caller` is `#[non_exhaustive]`. A `match` on it outside the crate needs a
   wildcard arm.
 - **Breaking:** the default of `CAPABILITIES_SURFACES` and `RegistryConfig::surfaces` is every
-  surface the crate compiles (`web,http,cli,artisan`), so `web` is on unless the env narrows it.
+  surface the crate compiles (`web,http,cli,artisan`, plus `mcp` with the `mcp` feature), so
+  `web` is on unless the env narrows it.
   A set value can only narrow that set; an unknown name still fails boot.
 - The boot error for an unknown surface lists the known surfaces: `unknown surface "ftp" in
-  config; known surfaces are web, http, cli and artisan`.
+  config; known surfaces are web, http, cli and artisan`, or `web, http, cli, artisan and mcp`
+  with the `mcp` feature.
 - `capabilities:list` shows `web` among a capability's effective surfaces, and so does the
   `surfaces` array of the HTTP catalog (`GET /capabilities` and `GET /capabilities/{name}`),
   first, although no token can call `web`. Treat that array as an open set of names. The

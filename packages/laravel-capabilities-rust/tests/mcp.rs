@@ -953,7 +953,7 @@ async fn an_output_that_is_not_an_object_is_text_alone() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The boot warning for mutating tools on MCP by default.
+// The boot warning for tools on MCP by default.
 // ---------------------------------------------------------------------------------------------
 
 /// The `capabilities` field of each warning that mounting a provider with the `default-*`
@@ -979,12 +979,12 @@ fn default_tool_warnings(surfaces: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn boot_warns_about_each_mutating_tool_on_mcp_only_by_default() {
-    // `mcp-count` lists `mcp` itself, `default-read` is read-only and `default-no-input` is no
-    // tool, so only `default-write` is named.
+fn boot_warns_about_each_tool_on_mcp_only_by_default() {
+    // Read-only or not, each tool that keeps the default is named. `mcp-count` lists `mcp`
+    // itself and `default-no-input` is no tool, so neither is.
     assert_eq!(
         default_tool_warnings(&["web", "http", "cli", "artisan", "mcp"]),
-        ["default-write"]
+        ["default-write, default-read"]
     );
 }
 
