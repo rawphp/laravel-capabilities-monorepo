@@ -208,7 +208,7 @@ if grep -q 'cargo fmt --check' <<<"$_help" \
   && grep -q 'cargo test' <<<"$_help" \
   && grep -q 'cargo llvm-cov' <<<"$_help" \
   && grep -q -- '--fail-under-lines 95' <<<"$_help" \
-  && grep -q 'mysql,postgres,sqlite' <<<"$_help" \
+  && grep -q 'mysql,postgres,sqlite,mcp' <<<"$_help" \
   && grep -q 'laravel_db' <<<"$_help" \
   && grep -q 'rustc the CI Rust job pins' <<<"$_help"; then
   pass "help lists the Rust quality gates"
@@ -725,10 +725,10 @@ if declare -F run_rust_gates >/dev/null && declare -F rust_preflight >/dev/null;
     "$_rs_crate|llvm-cov --version
 $_rs_crate|fmt --check
 $_rs_crate|clippy --all-targets -- -D warnings
-$_rs_crate|clippy --all-targets --features mysql,postgres,sqlite -- -D warnings
+$_rs_crate|clippy --all-targets --features mysql,postgres,sqlite,mcp -- -D warnings
 $_rs_crate|test
-$_rs_crate|test --features mysql,postgres,sqlite
-$_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" \
+$_rs_crate|test --features mysql,postgres,sqlite,mcp
+$_rs_crate|llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" \
     "$(cat "$_tmp_rs/ok.log")"
   assert_eq "the Rust preflight asks rustc for its version in the crate, where a rustup override applies" \
     "$_rs_crate|--version" "$(cat "$_tmp_rs/ok.log.rustc")"
@@ -746,7 +746,7 @@ $_rs_crate|llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src
 
   set +e
   run_fake_rust_gates "$_tmp_rs/root" "$_tmp_rs/bin:$PATH" "$_tmp_rs/cov.log" \
-    "llvm-cov --features mysql,postgres,sqlite --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" >/dev/null 2>&1
+    "llvm-cov --features mysql,postgres,sqlite,mcp --ignore-filename-regex src/laravel_db\.rs --fail-under-lines 95" >/dev/null 2>&1
   _rs_rc=$?
   set -e
   assert_eq "run_rust_gates fails when the coverage floor fails" "1" "$((_rs_rc != 0))"
