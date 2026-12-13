@@ -904,3 +904,196 @@ async fn a_job_that_fails_for_good_is_logged_by_its_failed_hook() {
         .expect("the failed hook logs the job");
     assert!(failed.text.contains("everywhere"), "{}", failed.text);
 }
+
+/// An in-memory queue driver, so a real `queue:work` can run jobs with no database: each
+/// reservation counts as an attempt, and a release puts the job straight back.
+#[derive(Clone, Default)]
+struct MemoryQueue(Arc<std::sync::Mutex<MemoryState>>);
+
+#[derive(Default)]
+struct MemoryState {
+    pending: std::collections::VecDeque<(String, u32)>,
+    refuse: bool,
+}
+
+impl MemoryQueue {
+    fn refusing() -> Self {
+        let queue = Self::default();
+        queue.0.lock().unwrap().refuse = true;
+        queue
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().pending.len()
+    }
+}
+
+struct MemoryJob {
+    state: Arc<std::sync::Mutex<MemoryState>>,
+    payload: String,
+    attempts: u32,
+}
+
+impl laravel::queue::Driver for MemoryQueue {
+    type Job = MemoryJob;
+
+    async fn push(
+        &self,
+        _queue: &str,
+        payload: String,
+        _delay: std::time::Duration,
+    ) -> laravel::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        if state.refuse {
+            return Err(laravel::Error::msg("the queue is full"));
+        }
+        state.pending.push_back((payload, 0));
+        Ok(())
+    }
+
+    async fn reserve(&self, _queues: &[String]) -> laravel::Result<Option<MemoryJob>> {
+        let next = self.0.lock().unwrap().pending.pop_front();
+        Ok(next.map(|(payload, attempts)| MemoryJob {
+            state: self.0.clone(),
+            payload,
+            attempts: attempts + 1,
+        }))
+    }
+
+    async fn clear(&self, _queue: &str) -> laravel::Result<u64> {
+        let mut state = self.0.lock().unwrap();
+        let cleared = state.pending.len() as u64;
+        state.pending.clear();
+        Ok(cleared)
+    }
+}
+
+impl laravel::queue::ReservedJob for MemoryJob {
+    fn queue(&self) -> &str {
+        "default"
+    }
+
+    fn payload(&self) -> &str {
+        &self.payload
+    }
+
+    fn attempts(&self) -> u32 {
+        self.attempts
+    }
+
+    async fn renew(&self) -> laravel::Result<laravel::queue::Reservation> {
+        Ok(laravel::queue::Reservation::Held)
+    }
+
+    async fn delete(&self) -> laravel::Result<laravel::queue::Reservation> {
+        Ok(laravel::queue::Reservation::Held)
+    }
+
+    async fn release(
+        &self,
+        _delay: std::time::Duration,
+    ) -> laravel::Result<laravel::queue::Reservation> {
+        self.state
+            .lock()
+            .unwrap()
+            .pending
+            .push_back((self.payload.clone(), self.attempts));
+        Ok(laravel::queue::Reservation::Held)
+    }
+}
+
+/// Registers [`MemoryQueue`] as the `memory` queue driver.
+struct MemoryDriver(MemoryQueue);
+
+impl laravel::foundation::ServiceProvider for MemoryDriver {
+    fn register(&self, app: &mut laravel::container::Registrar) {
+        let queue = self.0.clone();
+        app.queue().extend("memory", move |_, _| {
+            let queue = queue.clone();
+            async move { Ok(queue) }
+        });
+    }
+}
+
+/// A job app whose default queue connection is `queue`.
+fn memory_job_app(queue: MemoryQueue) -> (Application, Arc<FakeUsers>) {
+    let users = FakeUsers::with(&[1, 2]);
+    let provider = CapabilitiesServiceProvider::<User>::new()
+        .add(Everywhere)
+        .sql(
+            FakeDb::new(Dialect::Sqlite) as Arc<dyn Db>,
+            users.clone() as Arc<dyn UserLoader<User>>,
+        );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.queue.add_connection(
+                "memory",
+                laravel::config::queue::ConnectionConfig::custom("memory"),
+            );
+            config.queue.default = "memory".to_string();
+            config.queue.failed = laravel::config::queue::FailedJobs::Discard;
+        })
+        .with_providers(|providers| {
+            providers.add(MemoryDriver(queue));
+            providers.add(provider);
+        })
+        .create();
+    (app, users)
+}
+
+#[tokio::test]
+async fn a_worker_runs_a_retrying_job_three_times_then_fails_it_and_logs() {
+    Log::all();
+    let queue = MemoryQueue::default();
+    let (app, users) = memory_job_app(queue.clone());
+    users.fail();
+    app.scope(async || {
+        CapabilityJob {
+            idempotency_key: Some("job-worker-tries".to_string()),
+            ..everywhere_job("1")
+        }
+        .dispatch()
+        .await
+        .expect("the memory queue takes the job");
+    })
+    .await;
+    assert_eq!(queue.len(), 1);
+
+    app.command("queue:work --stop-when-empty --sleep 0")
+        .await
+        .assert_successful();
+
+    assert_eq!(
+        users.lookups(),
+        ["1", "1", "1"],
+        "three attempts, then no more"
+    );
+    assert_eq!(queue.len(), 0, "the failed job left the queue");
+    let failed = Log::errors()
+        .into_iter()
+        .find(|line| {
+            line.text.contains("capability job failed") && line.text.contains("job-worker-tries")
+        })
+        .expect("the failed hook logs the job after its last attempt");
+    assert!(
+        failed.text.contains("the users table is gone"),
+        "{}",
+        failed.text
+    );
+}
+
+#[tokio::test]
+async fn dispatch_answers_a_retryable_internal_when_the_app_queue_refuses_the_job() {
+    let (app, _) = memory_job_app(MemoryQueue::refusing());
+    app.scope(async || {
+        let bus = app.resolve::<CapabilityBus<User>>().await;
+        let error = bus
+            .dispatch("everywhere", &user(1), json!({ "name": "x" }), None)
+            .await
+            .expect_err("the queue refuses the job");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.retryable);
+    })
+    .await;
+}
