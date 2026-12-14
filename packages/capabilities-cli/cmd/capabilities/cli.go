@@ -56,6 +56,9 @@ type Env struct {
 	ExecutablePath string
 	// Sleep optional wait between device-login polls (tests inject; nil = real time).
 	Sleep func(ctx context.Context, d time.Duration) error
+	// TerminalWidth optional probe for the columns of the terminal Stdout writes to;
+	// ok is false when Stdout is not a terminal (tests inject; nil = real terminal probe).
+	TerminalWidth func(w io.Writer) (columns int, ok bool)
 }
 
 // Execute parses args and runs a subcommand. Returns process exit code.

@@ -118,7 +118,7 @@ func TestFormatMachineCapability_envelopeOKNoInvoke(t *testing.T) {
 
 func TestFormatHumanCapability_inputTableAndSections(t *testing.T) {
 	h := sampleCapability(t)
-	text := FormatHumanCapability(h)
+	text := FormatHumanCapability(h, DefaultLineWidth)
 	for _, needle := range []string{
 		"create-invoice",
 		"Create an invoice",
@@ -152,7 +152,7 @@ func TestFormatHumanCapability_runPath(t *testing.T) {
 		Name:        "create-invoice",
 		InputSchema: parseSchema(t, sampleInputSchema),
 	})
-	text := FormatHumanCapability(h)
+	text := FormatHumanCapability(h, DefaultLineWidth)
 	if !strings.Contains(text, "capabilities run create-invoice") {
 		t.Fatalf("run usage:\n%s", text)
 	}
@@ -163,7 +163,7 @@ func TestDomainHelp_humanAndMachine(t *testing.T) {
 		{Verb: "create", Name: "create-invoice", Description: "Create an invoice for a customer."},
 		{Verb: "void", Name: "void-invoice", Description: "Void an invoice."},
 	}
-	human := FormatHumanDomain("invoices", verbs)
+	human := FormatHumanDomain("invoices", verbs, DefaultLineWidth)
 	if !strings.Contains(human, "create") || !strings.Contains(human, "void-invoice") {
 		t.Fatalf("domain human:\n%s", human)
 	}
@@ -191,7 +191,7 @@ func TestDomainHelp_humanAndMachine(t *testing.T) {
 
 func TestFormatHumanCapability_constraintsShown(t *testing.T) {
 	h := sampleCapability(t)
-	text := FormatHumanCapability(h)
+	text := FormatHumanCapability(h, DefaultLineWidth)
 	// customer_id minimum and currency enum should appear in constraints column
 	if !strings.Contains(text, "minimum") && !strings.Contains(text, "1") {
 		// soft: at least enum or minimum appears somewhere
@@ -236,7 +236,7 @@ func TestExampleValue_dateFormatNotLiteralExample(t *testing.T) {
 	if !strings.Contains(h.Examples.JSON, `"line_items":[{`) {
 		t.Fatalf("expected minItems array placeholder: %q", h.Examples.JSON)
 	}
-	text := FormatHumanCapability(h)
+	text := FormatHumanCapability(h, DefaultLineWidth)
 	if !strings.Contains(text, "meal skip --human") {
 		t.Fatalf("capability help should surface --human:\n%s", text)
 	}
@@ -294,10 +294,10 @@ func TestFormatMachineDomain_nilVerbsIsEmptyList(t *testing.T) {
 }
 
 func TestFormatHumanDomain_emptyAndUndescribedVerbs(t *testing.T) {
-	if text := FormatHumanDomain("meal", nil); !strings.Contains(text, "(none)") {
+	if text := FormatHumanDomain("meal", nil, DefaultLineWidth); !strings.Contains(text, "(none)") {
 		t.Fatalf("empty domain:\n%s", text)
 	}
-	text := FormatHumanDomain("meal", []DomainVerb{{Verb: "skip", Name: "skip_meal"}, {Verb: "add", Name: "add_meal", Description: "Add."}})
+	text := FormatHumanDomain("meal", []DomainVerb{{Verb: "skip", Name: "skip_meal"}, {Verb: "add", Name: "add_meal", Description: "Add."}}, DefaultLineWidth)
 	if !strings.Contains(text, "skip_meal                -") {
 		t.Fatalf("undescribed verb must show '-':\n%s", text)
 	}
@@ -308,7 +308,7 @@ func TestFormatHumanDomain_emptyAndUndescribedVerbs(t *testing.T) {
 
 func TestFormatHumanCapability_noInputsShowsPlaceholderAndEmptyJSONExample(t *testing.T) {
 	h := BuildCapabilityHelp(CapabilityInfo{Name: "ping"})
-	text := FormatHumanCapability(h)
+	text := FormatHumanCapability(h, DefaultLineWidth)
 	for _, needle := range []string{"(no properties)", "(no output_schema)", "capabilities run ping --input='{}'"} {
 		if !strings.Contains(text, needle) {
 			t.Fatalf("missing %q:\n%s", needle, text)
@@ -435,7 +435,7 @@ func inputTableLines(t *testing.T, text string) []string {
 }
 
 func TestFormatHumanCapability_descriptionIsLastColumnAfterFlag(t *testing.T) {
-	text := FormatHumanCapability(describedCapability(t, describedInputSchema))
+	text := FormatHumanCapability(describedCapability(t, describedInputSchema), DefaultLineWidth)
 	lines := inputTableLines(t, text)
 	want := []string{
 		"  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG            DESCRIPTION",
@@ -458,7 +458,7 @@ func TestFormatHumanCapability_jsonOnlyFlagColumnPadsBeforeDescription(t *testin
 		"properties": {
 			"meta": {"type": "object", "description": "Free-form metadata."}
 		}
-	}`))
+	}`), DefaultLineWidth)
 	lines := inputTableLines(t, text)
 	if lines[0] != "  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG      DESCRIPTION" {
 		t.Fatalf("header: %q", lines[0])
@@ -518,7 +518,7 @@ func TestFormatHumanCapability_longDescriptionWrapsWholeUnderColumn(t *testing.T
 		"is not created. Ask HR when no listed type fits the absence you want to record."
 	schema := `{"type":"object","properties":{"leave_type_id":{"type":"integer","description":` +
 		mustJSON(t, desc) + `}}}`
-	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema), wideTableWidth))
 	col := strings.Index(lines[0], "DESCRIPTION")
 	if col < 0 {
 		t.Fatalf("header: %q", lines[0])
@@ -537,8 +537,8 @@ func TestFormatHumanCapability_longDescriptionWrapsWholeUnderColumn(t *testing.T
 		parts = append(parts, l[col:])
 	}
 	for _, l := range lines {
-		if len(l) > helpLineWidth {
-			t.Fatalf("line longer than %d: %q", helpLineWidth, l)
+		if len(l) > wideTableWidth {
+			t.Fatalf("line longer than %d: %q", wideTableWidth, l)
 		}
 	}
 	if got := strings.Join(parts, " "); got != desc {
@@ -565,9 +565,9 @@ func TestFormatHumanCapability_narrowRoomKeepsMinimumDescriptionWidth(t *testing
 	desc := strings.TrimSpace(strings.Repeat("word ", 30))
 	long := strings.Repeat("m", 70) // --mmm… flag pushes the description column past the line width
 	schema := `{"type":"object","properties":{"` + long + `":{"type":"string","description":"` + desc + `"}}}`
-	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema), wideTableWidth))
 	col := strings.Index(lines[0], "DESCRIPTION")
-	if col+minDescriptionWidth <= helpLineWidth {
+	if col+minDescriptionWidth <= wideTableWidth {
 		t.Fatalf("fixture must push the column past the line width: col=%d", col)
 	}
 	if len(lines) < 3 {
@@ -608,7 +608,7 @@ func TestFormatHumanCapability_longNameAndTypeKeepDescriptionColumnStraight(t *t
 		`"employee_profile_ids":{"type":"array","items":{"type":"integer"},"description":` + mustJSON(t, desc) + `},` +
 		`"window":{"type":["string","number"],"description":"Window."},` +
 		`"note":{"type":"string"}}}`
-	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema), wideTableWidth))
 	col := strings.Index(lines[0], "DESCRIPTION")
 	if col < 0 {
 		t.Fatalf("header: %q", lines[0])
@@ -619,8 +619,8 @@ func TestFormatHumanCapability_longNameAndTypeKeepDescriptionColumnStraight(t *t
 		if len(l) <= col || l[col-1] != ' ' || l[col] == ' ' {
 			t.Fatalf("description does not start at column %d:\n%s\n%s", col, lines[0], l)
 		}
-		if len(l) > helpLineWidth {
-			t.Fatalf("line longer than %d: %q", helpLineWidth, l)
+		if len(l) > wideTableWidth {
+			t.Fatalf("line longer than %d: %q", wideTableWidth, l)
 		}
 		if i == 0 || (len(parts) == i && strings.TrimSpace(l[:col]) == "") {
 			parts = append(parts, l[col:])

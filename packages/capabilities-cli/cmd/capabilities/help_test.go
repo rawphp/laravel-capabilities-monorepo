@@ -82,7 +82,7 @@ func TestCapabilityHelpHumanWiring(t *testing.T) {
 			},
 		},
 	}
-	text := CapabilityHelpHuman(info)
+	text := CapabilityHelpHuman(info, helpfmt.DefaultLineWidth)
 	if !strings.Contains(text, "INPUT") || !strings.Contains(text, "--customer-id") || !strings.Contains(text, "json-only") {
 		t.Fatal(text)
 	}
@@ -102,7 +102,7 @@ func TestCapabilityHelpHumanWiring(t *testing.T) {
 
 func TestDomainHelpWiring(t *testing.T) {
 	verbs := []helpfmt.DomainVerb{{Verb: "create", Name: "create-invoice", Description: "Create"}}
-	if !strings.Contains(DomainHelpHuman("invoices", verbs), "create-invoice") {
+	if !strings.Contains(DomainHelpHuman("invoices", verbs, helpfmt.DefaultLineWidth), "create-invoice") {
 		t.Fatal()
 	}
 	raw := DomainHelpJSON("invoices", verbs)

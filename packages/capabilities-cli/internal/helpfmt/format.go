@@ -8,13 +8,32 @@ import (
 	"unicode/utf8"
 )
 
-// helpLineWidth is the line width human help wraps a field description to.
-// minDescriptionWidth keeps the description readable when the columns before it
-// already fill the line; such a description runs past helpLineWidth instead.
+// DefaultLineWidth is the line width human help wraps descriptions to when stdout is
+// not a terminal (a pipe, a file, a test). MinLineWidth is the narrowest width used for
+// a terminal. minDescriptionWidth keeps a description column readable when the columns
+// before it already fill the line; such a description runs past the line width instead.
 const (
-	helpLineWidth       = 120
+	DefaultLineWidth    = 100
+	MinLineWidth        = 60
 	minDescriptionWidth = 24
 )
+
+// domainDescriptionIndent starts a domain-help description on the lines under its row
+// when the line is too narrow for the DESCRIPTION column. domainNameIndent starts a
+// canonical name that has to go on its own line between the verb and the description.
+const (
+	domainDescriptionIndent = "      "
+	domainNameIndent        = "    "
+)
+
+// LineWidth is the width human help wraps to: the terminal's columns, never fewer than
+// MinLineWidth, when stdout is a terminal, else DefaultLineWidth.
+func LineWidth(columns int, terminal bool) int {
+	if !terminal {
+		return DefaultLineWidth
+	}
+	return max(columns, MinLineWidth)
+}
 
 // CapabilityInfo is the input for building capability help (human or machine).
 // Domain and Verb may be empty for unmapped `run <name>` help (serialized as null).
@@ -136,17 +155,18 @@ func FormatMachineDomain(domain string, verbs []DomainVerb) []byte {
 }
 
 // FormatHumanCapability renders human capability help with INPUT table, OUTPUT, examples.
-func FormatHumanCapability(h CapabilityHelp) string {
+// Descriptions wrap to width.
+func FormatHumanCapability(h CapabilityHelp, width int) string {
 	var b strings.Builder
 
 	title := h.Name
 	if h.Domain != nil && h.Verb != nil {
 		title = fmt.Sprintf("%s %s", *h.Domain, *h.Verb)
 	}
-	if h.Description != "" {
-		fmt.Fprintf(&b, "%s — %s\n\n", title, h.Description)
-	} else {
-		fmt.Fprintf(&b, "%s\n\n", title)
+	fmt.Fprintf(&b, "%s\n\n", title)
+	if strings.TrimSpace(h.Description) != "" {
+		writeDescription(&b, "", h.Description, width)
+		fmt.Fprintf(&b, "\n")
 	}
 
 	fmt.Fprintf(&b, "USAGE:\n")
@@ -184,20 +204,15 @@ func FormatHumanCapability(h CapabilityHelp) string {
 				padRight(flag, flagWidth))
 		}
 		header := row("NAME", "TYPE", "REQUIRED", "PASS", "CONSTRAINTS", "FLAG")
-		col := utf8.RuneCountInString(header)
 		fmt.Fprintf(&b, "%sDESCRIPTION\n", header)
-		indent := strings.Repeat(" ", col)
 		for _, f := range h.Fields {
 			req := "no"
 			if f.Required {
 				req = "yes"
 			}
-			desc := wrapDescription(f.Description, descriptionWidth(col))
-			fmt.Fprintf(&b, "%s%s\n",
-				row(f.Name, f.Type, req, f.Pass, formatConstraints(f.Constraints), fieldFlag(f)), desc[0])
-			for _, line := range desc[1:] {
-				fmt.Fprintf(&b, "%s%s\n", indent, line)
-			}
+			writeDescription(&b,
+				row(f.Name, f.Type, req, f.Pass, formatConstraints(f.Constraints), fieldFlag(f)),
+				f.Description, width)
 		}
 	}
 	fmt.Fprintf(&b, "\n")
@@ -227,8 +242,9 @@ func FormatHumanCapability(h CapabilityHelp) string {
 	return b.String()
 }
 
-// FormatHumanDomain lists verbs with one-line descriptions and canonical names.
-func FormatHumanDomain(domain string, verbs []DomainVerb) string {
+// FormatHumanDomain lists verbs with their canonical names and descriptions, each
+// description wrapped to width under its column.
+func FormatHumanDomain(domain string, verbs []DomainVerb, width int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s — domain capabilities\n\n", domain)
 	fmt.Fprintf(&b, "VERBS:\n")
@@ -240,12 +256,24 @@ func FormatHumanDomain(domain string, verbs []DomainVerb) string {
 		sort.Slice(sorted, func(i, j int) bool {
 			return sorted[i].Verb < sorted[j].Verb
 		})
+		// VERB and NAME widen to their widest value, so a long verb or name still
+		// gets one space before the next column and DESCRIPTION is one straight column.
+		verbWidth, nameWidth := 16, 24
 		for _, v := range sorted {
-			desc := v.Description
-			if desc == "" {
-				desc = "-"
+			verbWidth = max(verbWidth, utf8.RuneCountInString(v.Verb))
+			nameWidth = max(nameWidth, utf8.RuneCountInString(v.Name))
+		}
+		// A line too narrow to leave DESCRIPTION its minimum width puts each
+		// description on its own lines under the row instead of past the line.
+		underRow := width-(2+verbWidth+1+nameWidth+1) < minDescriptionWidth
+		for _, v := range sorted {
+			if underRow {
+				fmt.Fprintf(&b, "%s\n", domainRowHead(v, verbWidth, nameWidth, width))
+				writeDescription(&b, domainDescriptionIndent, v.Description, width)
+				continue
 			}
-			fmt.Fprintf(&b, "  %-16s %-24s %s\n", v.Verb, v.Name, desc)
+			prefix := fmt.Sprintf("  %s %s ", padRight(v.Verb, verbWidth), padRight(v.Name, nameWidth))
+			writeDescription(&b, prefix, v.Description, width)
 		}
 	}
 	fmt.Fprintf(&b, "\nUSAGE:\n")
@@ -253,6 +281,21 @@ func FormatHumanDomain(domain string, verbs []DomainVerb) string {
 	fmt.Fprintf(&b, "  capabilities %s <verb> [flags]\n", domain)
 	fmt.Fprintf(&b, "  capabilities %s --help --json\n", domain)
 	return b.String()
+}
+
+// domainRowHead is the verb and name of a row whose description goes under it. The
+// VERB and NAME columns are kept while the widest row fits width. When it does not,
+// verb and name sit one space apart, and a pair still wider than width puts the name
+// on its own line, indented four spaces. So a verb runs past the line only when it is
+// longer than width-2, and a name only when it is longer than width-4.
+func domainRowHead(v DomainVerb, verbWidth, nameWidth, width int) string {
+	if 2+verbWidth+1+nameWidth <= width {
+		return strings.TrimRight("  "+padRight(v.Verb, verbWidth)+" "+v.Name, " ")
+	}
+	if head := "  " + v.Verb + " " + v.Name; utf8.RuneCountInString(head) <= width {
+		return head
+	}
+	return "  " + v.Verb + "\n" + domainNameIndent + v.Name
 }
 
 func buildExamples(info CapabilityInfo, fields []Field) Examples {
@@ -445,9 +488,23 @@ func padRight(s string, width int) string {
 	return s
 }
 
-// descriptionWidth is the room for the description after a column starting at col.
-func descriptionWidth(col int) int {
-	if w := helpLineWidth - col; w > minDescriptionWidth {
+// writeDescription writes prefix and then desc wrapped to width: the description starts
+// where prefix ends, and each following line is indented to that column. An empty prefix
+// gives a paragraph from column 0.
+func writeDescription(b *strings.Builder, prefix, desc string, width int) {
+	col := utf8.RuneCountInString(prefix)
+	lines := wrapDescription(desc, descriptionWidth(col, width))
+	fmt.Fprintf(b, "%s%s\n", prefix, lines[0])
+	indent := strings.Repeat(" ", col)
+	for _, line := range lines[1:] {
+		fmt.Fprintf(b, "%s%s\n", indent, line)
+	}
+}
+
+// descriptionWidth is the room for the description after a column starting at col on a
+// line of width.
+func descriptionWidth(col, width int) int {
+	if w := width - col; w > minDescriptionWidth {
 		return w
 	}
 	return minDescriptionWidth

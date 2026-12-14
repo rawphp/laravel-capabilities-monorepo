@@ -180,8 +180,9 @@ func CommandExists(name string) bool {
 
 // CapabilityHelpHuman formats schema-driven human capability help (INPUT table, OUTPUT, examples).
 // Domain/Verb empty → run <name> usage (domain/verb null in machine form).
-func CapabilityHelpHuman(info helpfmt.CapabilityInfo) string {
-	return helpfmt.FormatHumanCapability(helpfmt.BuildCapabilityHelp(info))
+// Descriptions wrap to width (see helpWidth).
+func CapabilityHelpHuman(info helpfmt.CapabilityInfo, width int) string {
+	return helpfmt.FormatHumanCapability(helpfmt.BuildCapabilityHelp(info), width)
 }
 
 // CapabilityHelpJSON returns the machine capability_help envelope for --help --json (stdout; no invoke).
@@ -189,9 +190,10 @@ func CapabilityHelpJSON(info helpfmt.CapabilityInfo) []byte {
 	return helpfmt.FormatMachineCapability(helpfmt.BuildCapabilityHelp(info))
 }
 
-// DomainHelpHuman lists domain verbs with one-line descriptions and canonical names.
-func DomainHelpHuman(domain string, verbs []helpfmt.DomainVerb) string {
-	return helpfmt.FormatHumanDomain(domain, verbs)
+// DomainHelpHuman lists domain verbs with their canonical names and descriptions,
+// wrapped to width (see helpWidth).
+func DomainHelpHuman(domain string, verbs []helpfmt.DomainVerb, width int) string {
+	return helpfmt.FormatHumanDomain(domain, verbs, width)
 }
 
 // DomainHelpJSON returns the machine domain_help list envelope (--json).

@@ -394,10 +394,74 @@ capabilities <domain> --help                 # verbs under a domain
 capabilities <domain> <verb> --help --json   # capability_help envelope
 ```
 
+Human help wraps long descriptions to the line width instead of printing each
+one as a single line. The width is the terminal's when stdout is a terminal,
+never less than 60 columns, and 100 columns when stdout is a pipe or a file.
+Words are never split and no text is cut. `--json` help is not wrapped.
+
+Domain help lists each verb with its canonical name and description. A long
+description continues on the next lines, indented to the column where it
+starts. VERB and NAME widen to their longest value, so a long verb or name
+still gets one space before the next column. Piped, at 100 columns:
+
+```text
+$ capabilities people --help | cat
+people — domain capabilities
+
+VERBS:
+  add                   people.add                   Add a person.
+  update-import-columns people.update_import.columns Update the column mapping of a people import
+                                                     that is still in review. Pass the import id.
+```
+
+When the line would leave the description column fewer than 24 columns (a
+narrow terminal, or a long verb or name), each description goes on its own
+lines under its row, indented six spaces:
+
+```text
+$ capabilities people --help          # 60-column terminal
+people — domain capabilities
+
+VERBS:
+  add                   people.add
+      Add a person.
+  update-import-columns people.update_import.columns
+      Update the column mapping of a people import that is
+      still in review. Pass the import id.
+```
+
+When VERB and NAME are themselves wider than the line, the columns are
+dropped: verb and name sit one space apart, and a pair still wider than the
+line puts the name on its own line, indented four spaces:
+
+```text
+$ capabilities people --help          # 60-column terminal
+people — domain capabilities
+
+VERBS:
+  add people.add_from_import.with_columns
+      Add a person.
+  update-import-columns-now
+    people.update_import.columns.mapped
+      Update the column mapping of a people import that is
+      still in review. Pass the import id.
+```
+
+So every line of the verb list fits the line width, except where one item is
+too long for the room its indent leaves: a verb longer than the line less 2
+columns, a name longer than the line less 4, or a single description word
+longer than the room left for the description. Such an item is printed whole
+and runs past the line.
+
+Verb help prints `<domain> <verb>` alone on the title line, then the
+capability's description as its own paragraph, wrapped from column 0.
+
 Verb help lists each input field in an INPUT table. DESCRIPTION, the last
 column, is the field's schema `description`, or `-` when it has none. A
-description longer than the line (120 columns) continues on the next lines
-under the column and is never cut:
+description longer than the line continues on the next lines under the
+column and is never cut. When the columns before it leave less than 24
+columns, the description keeps 24 and runs past the line width. On a
+terminal 120 columns wide:
 
 ```text
 $ capabilities leave request --help
