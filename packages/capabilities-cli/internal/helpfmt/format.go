@@ -286,7 +286,8 @@ func FormatHumanDomain(domain string, verbs []DomainVerb, width int) string {
 // domainRowHead is the verb and name of a row whose description goes under it. The
 // VERB and NAME columns are kept while the widest row fits width. When it does not,
 // verb and name sit one space apart, and a pair still wider than width puts the name
-// on its own line, so only a verb or name longer than the line itself runs past it.
+// on its own line, indented four spaces. So a verb runs past the line only when it is
+// longer than width-2, and a name only when it is longer than width-4.
 func domainRowHead(v DomainVerb, verbWidth, nameWidth, width int) string {
 	if 2+verbWidth+1+nameWidth <= width {
 		return strings.TrimRight("  "+padRight(v.Verb, verbWidth)+" "+v.Name, " ")

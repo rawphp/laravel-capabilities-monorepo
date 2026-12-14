@@ -447,9 +447,11 @@ VERBS:
       still in review. Pass the import id.
 ```
 
-So every line of the verb list fits the line width. The one exception is a
-single word, verb or name that is itself longer than the line: it is printed
-whole and runs past it.
+So every line of the verb list fits the line width, except where one item is
+too long for the room its indent leaves: a verb longer than the line less 2
+columns, a name longer than the line less 4, or a single description word
+longer than the room left for the description. Such an item is printed whole
+and runs past the line.
 
 Verb help prints `<domain> <verb>` alone on the title line, then the
 capability's description as its own paragraph, wrapped from column 0.
