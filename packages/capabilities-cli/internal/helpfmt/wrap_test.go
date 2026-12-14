@@ -142,6 +142,61 @@ func TestFormatHumanDomain_longVerbAndNameKeepOneSpaceAndAStraightColumn(t *test
 	assertWrapped(t, rows[1:], len(long), DefaultLineWidth, desc)
 }
 
+func TestFormatHumanDomain_narrowLinePutsDescriptionsUnderTheirRow(t *testing.T) {
+	desc := longAgentDescription(t)
+	for _, c := range []struct {
+		name  string
+		verbs []DomainVerb
+		head  []string
+	}{
+		{
+			// Default columns put DESCRIPTION at 44, leaving 16 of 60.
+			name:  "default columns",
+			verbs: []DomainVerb{{Verb: "update", Name: "people.update", Description: desc}},
+			head:  []string{"  update           people.update"},
+		},
+		{
+			// A long verb and name put DESCRIPTION at 53, leaving 7 of 60.
+			name: "long verb and name",
+			verbs: []DomainVerb{
+				{Verb: "update-import-columns", Name: "people.update_import.columns", Description: desc},
+				{Verb: "add", Name: "people.add", Description: "Add a person."},
+			},
+			head: []string{
+				"  add                   people.add",
+				"      Add a person.",
+				"  update-import-columns people.update_import.columns",
+			},
+		},
+	} {
+		rows := domainVerbRows(t, FormatHumanDomain("people", c.verbs, MinLineWidth))
+		if len(rows) <= len(c.head) || strings.Join(rows[:len(c.head)], "\n") != strings.Join(c.head, "\n") {
+			t.Fatalf("%s: rows:\n%s\nwant to start with:\n%s", c.name, strings.Join(rows, "\n"), strings.Join(c.head, "\n"))
+		}
+		assertWrapped(t, rows[len(c.head):], len("      "), MinLineWidth, desc)
+	}
+}
+
+func TestFormatHumanDomain_narrowLineKeepsDashOnItsOwnLine(t *testing.T) {
+	rows := domainVerbRows(t, FormatHumanDomain("meal", []DomainVerb{
+		{Verb: "skip", Name: "skip_meal"},
+	}, MinLineWidth))
+	want := []string{"  skip             skip_meal", "      -"}
+	if strings.Join(rows, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rows: %q", rows)
+	}
+}
+
+func TestFormatHumanDomain_straightColumnWhileItHasMinimumRoom(t *testing.T) {
+	// DESCRIPTION at 44 leaves exactly 24 of 68: still one straight column.
+	rows := domainVerbRows(t, FormatHumanDomain("invoices", []DomainVerb{
+		{Verb: "void", Name: "void-invoice", Description: "Void an invoice."},
+	}, 68))
+	if len(rows) != 1 || rows[0] != "  void             void-invoice             Void an invoice." {
+		t.Fatalf("rows: %q", rows)
+	}
+}
+
 func TestFormatHumanDomain_undescribedVerbKeepsDash(t *testing.T) {
 	rows := domainVerbRows(t, FormatHumanDomain("meal", []DomainVerb{
 		{Verb: "skip", Name: "skip_meal", Description: "  \n "},

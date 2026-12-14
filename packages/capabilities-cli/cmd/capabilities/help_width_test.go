@@ -87,6 +87,16 @@ func TestDomainHelp_wrapsToTheTerminalWidth(t *testing.T) {
 	}
 }
 
+func TestDomainHelp_fitsTheNarrowestTerminal(t *testing.T) {
+	_, out := peopleHelpEnv(t, []string{"people", "--help"}, func(io.Writer) (int, bool) { return 40, true })
+	if n := longestLine(out); n > helpfmt.MinLineWidth {
+		t.Fatalf("longest line %d > %d:\n%s", n, helpfmt.MinLineWidth, out)
+	}
+	if !strings.Contains(out, "  update           people.update\n      Update the column mapping") {
+		t.Fatalf("expected the description under its row:\n%s", out)
+	}
+}
+
 func TestDomainHelp_wrapsTo100WhenStdoutIsNotATerminal(t *testing.T) {
 	_, out := peopleHelpEnv(t, []string{"people", "--help"}, nil)
 	if n := longestLine(out); n > helpfmt.DefaultLineWidth || n <= 70 {
