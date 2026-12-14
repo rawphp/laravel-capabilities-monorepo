@@ -599,3 +599,42 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestFormatHumanCapability_longNameAndTypeKeepDescriptionColumnStraight(t *testing.T) {
+	desc := "Employee profile ids from employee_profile.list. Pick active profiles; " +
+		"an archived one is rejected by the server with validation_failed."
+	// NAME (20 > 16) and TYPE (13 > 12) both overflow their default widths.
+	schema := `{"type":"object","properties":{` +
+		`"employee_profile_ids":{"type":"array","items":{"type":"integer"},"description":` + mustJSON(t, desc) + `},` +
+		`"window":{"type":["string","number"],"description":"Window."},` +
+		`"note":{"type":"string"}}}`
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	col := strings.Index(lines[0], "DESCRIPTION")
+	if col < 0 {
+		t.Fatalf("header: %q", lines[0])
+	}
+	// Rows sort by name: employee_profile_ids (wrapped), note, window.
+	var parts []string
+	for i, l := range lines[1:] {
+		if len(l) <= col || l[col-1] != ' ' || l[col] == ' ' {
+			t.Fatalf("description does not start at column %d:\n%s\n%s", col, lines[0], l)
+		}
+		if len(l) > helpLineWidth {
+			t.Fatalf("line longer than %d: %q", helpLineWidth, l)
+		}
+		if i == 0 || (len(parts) == i && strings.TrimSpace(l[:col]) == "") {
+			parts = append(parts, l[col:])
+		}
+	}
+	if len(parts) < 2 {
+		t.Fatalf("fixture must wrap the long description: %q", lines)
+	}
+	if got := strings.Join(parts, " "); got != desc {
+		t.Fatalf("description not whole under the column:\n got %q\nwant %q", got, desc)
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "  window ") && l[col:] != "Window." {
+			t.Fatalf("long TYPE row: %q", l)
+		}
+	}
+}
