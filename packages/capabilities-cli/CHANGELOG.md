@@ -21,6 +21,14 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   itself: a server error does not prove the operation did not happen, and a server that stored
   the failure replays it for the old key.
 
+### Fixed
+
+- **The CLI reads a describe answer whose `idempotent` is a string.** A host that declares
+  `idempotent: 'optional'`, `'required'` or `'none'` sends the string, and `describe`,
+  `<domain> <verb> --help` and `<domain> <verb> --flag=value` failed with `cannot unmarshal
+  string into Go struct field CacheEntry.idempotent of type bool`. The schema cache now keeps
+  the value as the server sent it; entries cached by an earlier CLI still read.
+
 ## [0.13.1] - 2026-12-11
 
 No changes.

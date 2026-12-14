@@ -101,7 +101,7 @@ func TestParseDescribeKeepsDescriptionAndSafetyFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Description != "Create an invoice" || !e.ReadOnly || !e.Idempotent {
+	if e.Description != "Create an invoice" || !e.ReadOnly || e.Idempotent != true {
 		t.Fatalf("describe dropped metadata: %+v", e)
 	}
 	b, _ := json.Marshal(e)
