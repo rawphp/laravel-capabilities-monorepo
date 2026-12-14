@@ -19,8 +19,8 @@ func longAgentDescription(t *testing.T) string {
 		"a column you leave out keeps its current mapping. The server rejects a mapping " +
 		"to a field the import type does not have with validation_failed, and an import " +
 		"that has already been committed with conflict. Mapping two columns to the same " +
-		"field is allowed only for multi-value fields such as tags. Ask the person who " +
-		"uploaded the file before you change a mapping they set by hand in the app."
+		"field is allowed only for multi-value fields such as tags. Ask the uploader " +
+		"before you change a mapping set by hand."
 	if n := len(desc); n < 480 || n > 520 {
 		t.Fatalf("fixture length %d, want about 500", n)
 	}
