@@ -18,6 +18,10 @@ const (
 	minDescriptionWidth = 24
 )
 
+// domainDescriptionIndent starts a domain-help description on the lines under its row
+// when the line is too narrow for the DESCRIPTION column.
+const domainDescriptionIndent = "      "
+
 // LineWidth is the width human help wraps to: the terminal's columns, never fewer than
 // MinLineWidth, when stdout is a terminal, else DefaultLineWidth.
 func LineWidth(columns int, terminal bool) int {
@@ -255,8 +259,15 @@ func FormatHumanDomain(domain string, verbs []DomainVerb, width int) string {
 			verbWidth = max(verbWidth, utf8.RuneCountInString(v.Verb))
 			nameWidth = max(nameWidth, utf8.RuneCountInString(v.Name))
 		}
+		// A line too narrow to leave DESCRIPTION its minimum width puts each
+		// description on its own lines under the row instead of past the line.
+		underRow := width-(2+verbWidth+1+nameWidth+1) < minDescriptionWidth
 		for _, v := range sorted {
 			prefix := fmt.Sprintf("  %s %s ", padRight(v.Verb, verbWidth), padRight(v.Name, nameWidth))
+			if underRow {
+				fmt.Fprintf(&b, "%s\n", strings.TrimRight(prefix, " "))
+				prefix = domainDescriptionIndent
+			}
 			writeDescription(&b, prefix, v.Description, width)
 		}
 	}
