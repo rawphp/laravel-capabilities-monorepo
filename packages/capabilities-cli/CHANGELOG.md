@@ -11,6 +11,13 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+### Added
+
+- **Verb help shows each input field's description.** `capabilities <domain> <verb> --help`
+  has a DESCRIPTION column after FLAG with the schema property's `description` (`-` when it
+  has none), wrapped under the column and never cut. `--help --json` field rows carry it as
+  `description`, omitted when the property has none.
+
 ### Changed
 
 - **`run --retry-last --idempotency-key=KEY` sends the last input under `KEY`.** Before, the

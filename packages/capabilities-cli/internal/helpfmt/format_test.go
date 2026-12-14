@@ -401,3 +401,240 @@ func TestFormatOutputSummary_typeOnlyAndOpaqueSchemas(t *testing.T) {
 		t.Fatalf("opaque: %q", got)
 	}
 }
+
+// describedInputSchema has one property with a description and one without.
+const describedInputSchema = `{
+  "type": "object",
+  "required": ["leave_type_id"],
+  "properties": {
+    "leave_type_id": {"type": "integer", "description": "Id from leave_type.list."},
+    "note": {"type": "string"}
+  }
+}`
+
+func describedCapability(t *testing.T, schema string) CapabilityHelp {
+	t.Helper()
+	return BuildCapabilityHelp(CapabilityInfo{
+		Domain:      "leave",
+		Verb:        "request",
+		Name:        "leave.request",
+		Description: "Request leave.",
+		InputSchema: parseSchema(t, schema),
+	})
+}
+
+func inputTableLines(t *testing.T, text string) []string {
+	t.Helper()
+	start := strings.Index(text, "INPUT:\n")
+	end := strings.Index(text, "\nOUTPUT:\n")
+	if start < 0 || end < start {
+		t.Fatalf("no INPUT section:\n%s", text)
+	}
+	body := strings.TrimRight(text[start+len("INPUT:\n"):end], "\n")
+	return strings.Split(body, "\n")
+}
+
+func TestFormatHumanCapability_descriptionIsLastColumnAfterFlag(t *testing.T) {
+	text := FormatHumanCapability(describedCapability(t, describedInputSchema))
+	lines := inputTableLines(t, text)
+	want := []string{
+		"  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG            DESCRIPTION",
+		"  leave_type_id    integer      yes      flag       -                        --leave-type-id Id from leave_type.list.",
+		"  note             string       no       flag       -                        --note          -",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("input table lines = %d, want %d:\n%s", len(lines), len(want), text)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Fatalf("input table line %d:\n got %q\nwant %q", i, lines[i], want[i])
+		}
+	}
+}
+
+func TestFormatHumanCapability_jsonOnlyFlagColumnPadsBeforeDescription(t *testing.T) {
+	text := FormatHumanCapability(describedCapability(t, `{
+		"type": "object",
+		"properties": {
+			"meta": {"type": "object", "description": "Free-form metadata."}
+		}
+	}`))
+	lines := inputTableLines(t, text)
+	if lines[0] != "  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG      DESCRIPTION" {
+		t.Fatalf("header: %q", lines[0])
+	}
+	if lines[1] != "  meta             object       no       json-only  -                        json-only Free-form metadata." {
+		t.Fatalf("row: %q", lines[1])
+	}
+}
+
+func TestFormatMachineCapability_fieldDescriptionKeyOnlyWhenDescribed(t *testing.T) {
+	raw := FormatMachineCapability(describedCapability(t, describedInputSchema))
+	var env struct {
+		Data struct {
+			Fields []map[string]any `json:"fields"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]map[string]any{}
+	for _, f := range env.Data.Fields {
+		rows[f["name"].(string)] = f
+	}
+	if got := rows["leave_type_id"]["description"]; got != "Id from leave_type.list." {
+		t.Fatalf("described field description = %#v\n%s", got, raw)
+	}
+	if _, ok := rows["note"]["description"]; ok {
+		t.Fatalf("undescribed field must omit description key:\n%s", raw)
+	}
+}
+
+func TestDeriveFields_descriptionOnlyFromNonEmptyString(t *testing.T) {
+	fields := DeriveFields(parseSchema(t, `{
+		"type": "object",
+		"properties": {
+			"a": {"type": "string", "description": "Alpha."},
+			"b": {"type": "string", "description": ""},
+			"c": {"type": "string", "description": 7},
+			"d": {"type": "string"}
+		}
+	}`))
+	got := map[string]string{}
+	for _, f := range fields {
+		got[f.Name] = f.Description
+	}
+	want := map[string]string{"a": "Alpha.", "b": "", "c": "", "d": ""}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("field %s description = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestFormatHumanCapability_longDescriptionWrapsWholeUnderColumn(t *testing.T) {
+	desc := "Leave type id from leave_type.list. Pick the id of an active leave type; " +
+		"an archived type is rejected by the server with validation_failed and the request " +
+		"is not created. Ask HR when no listed type fits the absence you want to record."
+	schema := `{"type":"object","properties":{"leave_type_id":{"type":"integer","description":` +
+		mustJSON(t, desc) + `}}}`
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	col := strings.Index(lines[0], "DESCRIPTION")
+	if col < 0 {
+		t.Fatalf("header: %q", lines[0])
+	}
+	if len(lines) < 3 {
+		t.Fatalf("expected the description to continue on following lines: %q", lines)
+	}
+	if !strings.HasPrefix(lines[1], "  leave_type_id ") {
+		t.Fatalf("first row: %q", lines[1])
+	}
+	parts := []string{lines[1][col:]}
+	for _, l := range lines[2:] {
+		if strings.TrimSpace(l[:col]) != "" || l[col] == ' ' {
+			t.Fatalf("continuation not indented to the description column (%d): %q", col, l)
+		}
+		parts = append(parts, l[col:])
+	}
+	for _, l := range lines {
+		if len(l) > helpLineWidth {
+			t.Fatalf("line longer than %d: %q", helpLineWidth, l)
+		}
+	}
+	if got := strings.Join(parts, " "); got != desc {
+		t.Fatalf("description not printed whole:\n got %q\nwant %q", got, desc)
+	}
+}
+
+func TestWrapDescription_neverCutsAndCollapsesWhitespace(t *testing.T) {
+	long := strings.Repeat("x", 50)
+	got := wrapDescription("see "+long+" then\n\tmore  text", 10)
+	want := []string{"see", long, "then more", "text"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := wrapDescription("   ", 10); len(got) != 1 || got[0] != "-" {
+		t.Fatalf("blank: %q", got)
+	}
+	if got := wrapDescription("ééé ééé", 7); len(got) != 1 {
+		t.Fatalf("width counts runes, not bytes: %q", got)
+	}
+}
+
+func TestFormatHumanCapability_narrowRoomKeepsMinimumDescriptionWidth(t *testing.T) {
+	desc := strings.TrimSpace(strings.Repeat("word ", 30))
+	long := strings.Repeat("m", 70) // --mmm… flag pushes the description column past the line width
+	schema := `{"type":"object","properties":{"` + long + `":{"type":"string","description":"` + desc + `"}}}`
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	col := strings.Index(lines[0], "DESCRIPTION")
+	if col+minDescriptionWidth <= helpLineWidth {
+		t.Fatalf("fixture must push the column past the line width: col=%d", col)
+	}
+	if len(lines) < 3 {
+		t.Fatalf("expected wrapping at the minimum width: %q", lines)
+	}
+	flagCell := "--" + long + " "
+	first := strings.Index(lines[1], flagCell)
+	if first < 0 {
+		t.Fatalf("first row: %q", lines[1])
+	}
+	parts := []string{lines[1][first+len(flagCell):]}
+	for _, l := range lines[2:] {
+		seg := l[col:]
+		if strings.TrimSpace(l[:col]) != "" || len(seg) > minDescriptionWidth {
+			t.Fatalf("continuation %q: want indent %d and at most %d chars", l, col, minDescriptionWidth)
+		}
+		parts = append(parts, seg)
+	}
+	if got := strings.Join(parts, " "); got != desc {
+		t.Fatalf("description not whole: %q", got)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestFormatHumanCapability_longNameAndTypeKeepDescriptionColumnStraight(t *testing.T) {
+	desc := "Employee profile ids from employee_profile.list. Pick active profiles; " +
+		"an archived one is rejected by the server with validation_failed."
+	// NAME (20 > 16) and TYPE (13 > 12) both overflow their default widths.
+	schema := `{"type":"object","properties":{` +
+		`"employee_profile_ids":{"type":"array","items":{"type":"integer"},"description":` + mustJSON(t, desc) + `},` +
+		`"window":{"type":["string","number"],"description":"Window."},` +
+		`"note":{"type":"string"}}}`
+	lines := inputTableLines(t, FormatHumanCapability(describedCapability(t, schema)))
+	col := strings.Index(lines[0], "DESCRIPTION")
+	if col < 0 {
+		t.Fatalf("header: %q", lines[0])
+	}
+	// Rows sort by name: employee_profile_ids (wrapped), note, window.
+	var parts []string
+	for i, l := range lines[1:] {
+		if len(l) <= col || l[col-1] != ' ' || l[col] == ' ' {
+			t.Fatalf("description does not start at column %d:\n%s\n%s", col, lines[0], l)
+		}
+		if len(l) > helpLineWidth {
+			t.Fatalf("line longer than %d: %q", helpLineWidth, l)
+		}
+		if i == 0 || (len(parts) == i && strings.TrimSpace(l[:col]) == "") {
+			parts = append(parts, l[col:])
+		}
+	}
+	if len(parts) < 2 {
+		t.Fatalf("fixture must wrap the long description: %q", lines)
+	}
+	if got := strings.Join(parts, " "); got != desc {
+		t.Fatalf("description not whole under the column:\n got %q\nwant %q", got, desc)
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "  window ") && l[col:] != "Window." {
+			t.Fatalf("long TYPE row: %q", l)
+		}
+	}
+}
