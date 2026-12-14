@@ -74,6 +74,21 @@ func TestDescribeReadsStringIdempotent(t *testing.T) {
 	}
 }
 
+func TestDescribeJSONCarriesStringIdempotentAsSent(t *testing.T) {
+	srv, _ := optionalIdempotentHost(t)
+	code, out, errb := CaptureExecute([]string{"describe", "people.search", "--json"}, loggedInRoot(t, srv.URL), newClientFactory(srv))
+	if code != api.ExitOK {
+		t.Fatalf("exit %d out=%s err=%s", code, out, errb)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("describe --json: %v\n%s", err, out)
+	}
+	if got["idempotent"] != "optional" {
+		t.Fatalf(`describe --json must carry "idempotent":"optional", got %v`, got["idempotent"])
+	}
+}
+
 func TestDomainVerbFlagsComeFromStringIdempotentDescribe(t *testing.T) {
 	srv, bodies := optionalIdempotentHost(t)
 	code, out, errb := CaptureExecute([]string{"people", "search", "--q=x"}, loggedInRoot(t, srv.URL), newClientFactory(srv))
