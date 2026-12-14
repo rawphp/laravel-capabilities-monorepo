@@ -322,7 +322,10 @@ capabilities describe <name> [--json] [--no-cache] [--profile=NAME]
 JSON Schema, description, and `readOnly` / `idempotent` flags for one
 capability. `readOnly` appears in `--json` only when true. `idempotent` appears
 when the capability declares it, as the server sends it: `true`, `false`,
-`"required"`, `"optional"` or `"none"`.
+`"required"`, `"optional"` or `"none"`. It is the capability's idempotency-key
+policy: `"optional"` (or `true`) honours a key when one is sent, `"required"` refuses
+an invoke without one, `"none"` (or `false`) ignores keys. Compare the value; do not
+test whether the key is present or truthy, since `"none"` is truthy.
 
 `describe`, `run` and domain/verb invokes print a one-line **stderr** warning when
 the capability is deprecated (`capability "x" is deprecated; successor: y`) or
