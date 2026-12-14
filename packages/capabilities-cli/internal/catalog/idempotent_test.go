@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -75,31 +77,35 @@ func TestCacheKeepsTheIdempotentValueItWasGiven(t *testing.T) {
 	}
 }
 
-// A CLI built before idempotent could be a string wrote bool-or-absent entries
-// under the same cache key; they must still read without an error.
-func TestCacheReadsEntriesWrittenByTheBoolIdempotentCLI(t *testing.T) {
-	c := principalClient("https://a", "tok")
-	cache := PrincipalCache(t.TempDir(), c)
-	if err := os.MkdirAll(cache.Dir, 0o700); err != nil {
+// A CLI built before idempotent could be a string cached under the v2 key and
+// dropped a declared false (bool + omitempty). After upgrade those entries must
+// miss, so describe refetches and reports the value the server declares.
+func TestDescribeRefetchesEntriesCachedByTheBoolIdempotentCLI(t *testing.T) {
+	hits := 0
+	c, _ := clientServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write(describeAnswer(`"idempotent":false,`))
+	})
+	root := t.TempDir()
+	sum := sha256.Sum256([]byte("v2\x00" + c.BaseURL + "\x00" + c.Token))
+	v2 := NewCache(filepath.Join(root, hex.EncodeToString(sum[:8])))
+	if err := os.MkdirAll(v2.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := map[string]string{
-		"flagged":   `{"name":"flagged","description":"d","readOnly":true,"idempotent":true,"schema_version":"1","input_schema":{"type":"object"}}`,
-		"unflagged": `{"name":"unflagged","schema_version":"1","input_schema":{"type":"object"}}`,
+	old := `{"name":"people.search","schema_version":"1","input_schema":{"type":"object"}}`
+	if err := os.WriteFile(filepath.Join(v2.Dir, "people.search.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for name, body := range old {
-		if err := os.WriteFile(filepath.Join(cache.Dir, name+".json"), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+
+	svc := &Service{Client: c, Cache: PrincipalCache(root, c)}
+	e, _, err := svc.Describe(context.Background(), "people.search")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name := range old {
-		e, ok := cache.Get(name, "")
-		if !ok || e.Name != name {
-			t.Fatalf("%s: an entry from the previous CLI must still read: %+v", name, e)
-		}
+	if hits != 1 {
+		t.Fatalf("an entry cached by the bool-idempotent CLI must be refetched, hits=%d", hits)
 	}
-	e, _ := cache.Get("flagged", "")
-	if b, _ := json.Marshal(e); !strings.Contains(string(b), `"idempotent":true`) {
-		t.Fatalf("old idempotent flag lost: %s", b)
+	if b, _ := json.Marshal(e); !strings.Contains(string(b), `"idempotent":false`) {
+		t.Fatalf("refetched entry must carry the declared false: %s", b)
 	}
 }
