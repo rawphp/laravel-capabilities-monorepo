@@ -177,6 +177,55 @@ func TestFormatHumanDomain_narrowLinePutsDescriptionsUnderTheirRow(t *testing.T)
 	}
 }
 
+func TestFormatHumanDomain_narrowLineKeepsEveryLineInsideTheWidth(t *testing.T) {
+	desc := longAgentDescription(t)
+	verb, name := "update-import-columns-now", "people.update_import.columns.mapped"
+	shortVerbName := "people.add_from_import.with_columns"
+	// Verb (25) and name (35) with their two-space indent and one space come to 63.
+	if n := len(verb) + len(name); n <= MinLineWidth-3 {
+		t.Fatalf("fixture verb+name is %d, want more than %d", n, MinLineWidth-3)
+	}
+	rows := domainVerbRows(t, FormatHumanDomain("people", []DomainVerb{
+		{Verb: verb, Name: name, Description: desc},
+		{Verb: "add", Name: shortVerbName, Description: "Add a person."},
+	}, MinLineWidth))
+	for i, row := range rows {
+		if len(row) > MinLineWidth {
+			t.Errorf("row %d is %d wide, over %d: %q", i, len(row), MinLineWidth, row)
+		}
+	}
+	// The columns cannot fit, so verb and name sit one space apart, and a pair still
+	// wider than the line puts the name on its own line.
+	head := []string{
+		"  add " + shortVerbName,
+		"      Add a person.",
+		"  " + verb,
+		"    " + name,
+	}
+	if len(rows) <= len(head) || strings.Join(rows[:len(head)], "\n") != strings.Join(head, "\n") {
+		t.Fatalf("rows:\n%s\nwant to start with:\n%s", strings.Join(rows, "\n"), strings.Join(head, "\n"))
+	}
+	assertWrapped(t, rows[len(head):], len("      "), MinLineWidth, desc)
+}
+
+func TestFormatHumanDomain_narrowLineKeepsColumnsThatExactlyFit(t *testing.T) {
+	// Verb (22) and name (35) with their indent and one space come to exactly 60.
+	verb, name := "update-import-columns!", "people.update_import.columns.mapped"
+	rows := domainVerbRows(t, FormatHumanDomain("people", []DomainVerb{
+		{Verb: verb, Name: name, Description: "Update the mapping."},
+		{Verb: "add", Name: "people.add", Description: "Add a person."},
+	}, MinLineWidth))
+	want := []string{
+		"  add                    people.add",
+		"      Add a person.",
+		"  " + verb + " " + name,
+		"      Update the mapping.",
+	}
+	if len(want[2]) != MinLineWidth || strings.Join(rows, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestFormatHumanDomain_narrowLineKeepsDashOnItsOwnLine(t *testing.T) {
 	rows := domainVerbRows(t, FormatHumanDomain("meal", []DomainVerb{
 		{Verb: "skip", Name: "skip_meal"},
