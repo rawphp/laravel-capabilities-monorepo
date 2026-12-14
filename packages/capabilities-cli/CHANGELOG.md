@@ -35,6 +35,21 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   the key and prints a new key to pass with `--idempotency-key`. It never switches keys by
   itself: a server error does not prove the operation did not happen, and a server that stored
   the failure replays it for the old key.
+- **`describe --json` prints `idempotent` as the capability declares it.** Before, the key
+  appeared only when `true`. Now it also appears as `false` and as the strings `"required"`,
+  `"optional"` and `"none"`. It is the idempotency-key policy of a mutating capability
+  (`"none"` or `false`: keys ignored; when `readOnly` is true the server ignores keys
+  whatever `idempotent` says), so a script that tests the key's presence or truthiness now reads `"none"` as
+  keyed: compare the value instead. The schema cache key
+  moves to `v3`, so entries an earlier CLI cached are fetched again on first use.
+
+### Fixed
+
+- **The CLI reads a describe answer whose `idempotent` is a string.** A host that declares
+  `idempotent: 'optional'`, `'required'` or `'none'` sends the string, and `describe`,
+  `<domain> <verb> --help` and `<domain> <verb> --flag=value` failed with `cannot unmarshal
+  string into Go struct field CacheEntry.idempotent of type bool`. The schema cache now keeps
+  the value as the server sent it.
 
 ## [0.13.1] - 2026-12-11
 

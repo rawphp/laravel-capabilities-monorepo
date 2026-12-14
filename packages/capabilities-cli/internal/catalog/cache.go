@@ -15,10 +15,13 @@ import (
 
 // CacheEntry is one cached schema document.
 type CacheEntry struct {
-	Name          string          `json:"name"`
-	Description   string          `json:"description,omitempty"`
-	ReadOnly      bool            `json:"readOnly,omitempty"`
-	Idempotent    bool            `json:"idempotent,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	// Idempotent is the capability's declared value as the server sends it:
+	// true, false, "required", "optional" or "none" (nil when undeclared).
+	// Kept as given; the CLI does not interpret it.
+	Idempotent    any             `json:"idempotent,omitempty"`
 	SchemaVersion string          `json:"schema_version"`
 	ETag          string          `json:"etag,omitempty"`
 	InputSchema   json.RawMessage `json:"input_schema"`
@@ -33,9 +36,9 @@ type CacheEntry struct {
 }
 
 // cacheFormat versions the on-disk CacheEntry shape. Bump it when a CacheEntry
-// field is added that older entries lack, so upgraded CLIs refetch instead of
-// serving the old shape.
-const cacheFormat = "v2"
+// field is added, or stored differently, so upgraded CLIs refetch instead of
+// serving the old shape. v3: idempotent kept as sent (v2 dropped a declared false).
+const cacheFormat = "v3"
 
 // Cache is an on-disk schema cache; production callers scope it with PrincipalCache.
 type Cache struct {
