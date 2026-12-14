@@ -195,7 +195,7 @@ func writeDomainHelp(env Env, domain string, idx *synth.Index, summaries []catal
 	if jsonOut {
 		fmt.Fprint(env.Stdout, string(DomainHelpJSON(domain, verbs)))
 	} else {
-		fmt.Fprint(env.Stdout, DomainHelpHuman(domain, verbs))
+		fmt.Fprint(env.Stdout, DomainHelpHuman(domain, verbs, helpWidth(env)))
 	}
 	return api.ExitOK
 }
@@ -248,7 +248,7 @@ func writeCapabilityHelp(env Env, domain, verb, canonical string, jsonOut bool, 
 	if jsonOut {
 		fmt.Fprint(env.Stdout, string(CapabilityHelpJSON(info)))
 	} else {
-		fmt.Fprint(env.Stdout, CapabilityHelpHuman(info))
+		fmt.Fprint(env.Stdout, CapabilityHelpHuman(info, helpWidth(env)))
 	}
 	return api.ExitOK
 }
