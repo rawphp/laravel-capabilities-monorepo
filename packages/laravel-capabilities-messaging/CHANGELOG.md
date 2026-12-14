@@ -11,6 +11,10 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
+No changes.
+
 ## [0.13.1] - 2026-12-11
 
 No changes.

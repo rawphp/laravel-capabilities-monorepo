@@ -11,6 +11,8 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
 ### Added
 
 - **`agent` surface and `Caller::Agent`** (feature `agent`, `Surfaces::AGENT`, wire name
