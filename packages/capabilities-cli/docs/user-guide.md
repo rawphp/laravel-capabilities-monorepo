@@ -406,6 +406,22 @@ VERBS:
                                                      that is still in review. Pass the import id.
 ```
 
+When the line would leave the description column fewer than 24 columns (a
+narrow terminal, or a long verb or name), each description goes on its own
+lines under its row, indented six spaces, so every line still fits:
+
+```text
+$ capabilities people --help          # 60-column terminal
+people — domain capabilities
+
+VERBS:
+  add                   people.add
+      Add a person.
+  update-import-columns people.update_import.columns
+      Update the column mapping of a people import that is
+      still in review. Pass the import id.
+```
+
 Verb help prints `<domain> <verb>` alone on the title line, then the
 capability's description as its own paragraph, wrapped from column 0.
 
