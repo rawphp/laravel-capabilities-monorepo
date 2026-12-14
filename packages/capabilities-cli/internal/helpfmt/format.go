@@ -5,6 +5,15 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
+)
+
+// helpLineWidth is the line width human help wraps a field description to.
+// minDescriptionWidth keeps the description readable when the columns before it
+// already fill the line; such a description runs past helpLineWidth instead.
+const (
+	helpLineWidth       = 120
+	minDescriptionWidth = 24
 )
 
 // CapabilityInfo is the input for building capability help (human or machine).
@@ -159,20 +168,33 @@ func FormatHumanCapability(h CapabilityHelp) string {
 	if len(h.Fields) == 0 {
 		fmt.Fprintf(&b, "  (no properties)\n")
 	} else {
-		// Columns: NAME TYPE REQUIRED PASS CONSTRAINTS FLAG
-		fmt.Fprintf(&b, "  %-16s %-12s %-8s %-10s %-24s %s\n",
-			"NAME", "TYPE", "REQUIRED", "PASS", "CONSTRAINTS", "FLAG")
+		// Columns: NAME TYPE REQUIRED PASS CONSTRAINTS FLAG DESCRIPTION.
+		// FLAG pads to its widest value so DESCRIPTION lines up as the last column.
+		flagWidth := utf8.RuneCountInString("FLAG")
+		for _, f := range h.Fields {
+			if n := utf8.RuneCountInString(fieldFlag(f)); n > flagWidth {
+				flagWidth = n
+			}
+		}
+		row := func(name, typ, req, pass, constraints, flag string) string {
+			return fmt.Sprintf("  %-16s %-12s %-8s %-10s %-24s %s ",
+				name, typ, req, pass, constraints, padRight(flag, flagWidth))
+		}
+		header := row("NAME", "TYPE", "REQUIRED", "PASS", "CONSTRAINTS", "FLAG")
+		col := utf8.RuneCountInString(header)
+		fmt.Fprintf(&b, "%sDESCRIPTION\n", header)
+		indent := strings.Repeat(" ", col)
 		for _, f := range h.Fields {
 			req := "no"
 			if f.Required {
 				req = "yes"
 			}
-			flag := "json-only"
-			if f.Flag != nil {
-				flag = *f.Flag
+			desc := wrapDescription(f.Description, descriptionWidth(col))
+			fmt.Fprintf(&b, "%s%s\n",
+				row(f.Name, f.Type, req, f.Pass, formatConstraints(f.Constraints), fieldFlag(f)), desc[0])
+			for _, line := range desc[1:] {
+				fmt.Fprintf(&b, "%s%s\n", indent, line)
 			}
-			fmt.Fprintf(&b, "  %-16s %-12s %-8s %-10s %-24s %s\n",
-				f.Name, f.Type, req, f.Pass, formatConstraints(f.Constraints), flag)
 		}
 	}
 	fmt.Fprintf(&b, "\n")
@@ -403,4 +425,49 @@ func formatOutputSummary(schema map[string]any) string {
 		fmt.Fprintf(&b, "  %-16s %s\n", name, schemaTypeLabel(ps))
 	}
 	return b.String()
+}
+
+// fieldFlag is the FLAG cell: the flag name, or json-only when the field has none.
+func fieldFlag(f Field) string {
+	if f.Flag != nil {
+		return *f.Flag
+	}
+	return PassJSONOnly
+}
+
+func padRight(s string, width int) string {
+	if n := utf8.RuneCountInString(s); n < width {
+		return s + strings.Repeat(" ", width-n)
+	}
+	return s
+}
+
+// descriptionWidth is the room for the description after a column starting at col.
+func descriptionWidth(col int) int {
+	if w := helpLineWidth - col; w > minDescriptionWidth {
+		return w
+	}
+	return minDescriptionWidth
+}
+
+// wrapDescription splits a description into lines of at most width runes, breaking
+// only between words, so the text is printed whole: a word longer than width gets a
+// line of its own. Runs of whitespace (newlines included) become one space.
+// A blank description is "-".
+func wrapDescription(desc string, width int) []string {
+	words := strings.Fields(desc)
+	if len(words) == 0 {
+		return []string{"-"}
+	}
+	var lines []string
+	line := words[0]
+	for _, w := range words[1:] {
+		if utf8.RuneCountInString(line)+1+utf8.RuneCountInString(w) > width {
+			lines = append(lines, line)
+			line = w
+			continue
+		}
+		line += " " + w
+	}
+	return append(lines, line)
 }

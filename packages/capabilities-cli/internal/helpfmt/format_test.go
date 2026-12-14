@@ -407,7 +407,7 @@ const describedInputSchema = `{
   "type": "object",
   "required": ["leave_type_id"],
   "properties": {
-    "leave_type_id": {"type": "integer", "description": "Leave type id from leave_type.list."},
+    "leave_type_id": {"type": "integer", "description": "Id from leave_type.list."},
     "note": {"type": "string"}
   }
 }`
@@ -439,7 +439,7 @@ func TestFormatHumanCapability_descriptionIsLastColumnAfterFlag(t *testing.T) {
 	lines := inputTableLines(t, text)
 	want := []string{
 		"  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG            DESCRIPTION",
-		"  leave_type_id    integer      yes      flag       -                        --leave-type-id Leave type id from leave_type.list.",
+		"  leave_type_id    integer      yes      flag       -                        --leave-type-id Id from leave_type.list.",
 		"  note             string       no       flag       -                        --note          -",
 	}
 	if len(lines) != len(want) {
@@ -482,7 +482,7 @@ func TestFormatMachineCapability_fieldDescriptionKeyOnlyWhenDescribed(t *testing
 	for _, f := range env.Data.Fields {
 		rows[f["name"].(string)] = f
 	}
-	if got := rows["leave_type_id"]["description"]; got != "Leave type id from leave_type.list." {
+	if got := rows["leave_type_id"]["description"]; got != "Id from leave_type.list." {
 		t.Fatalf("described field description = %#v\n%s", got, raw)
 	}
 	if _, ok := rows["note"]["description"]; ok {
@@ -573,7 +573,12 @@ func TestFormatHumanCapability_narrowRoomKeepsMinimumDescriptionWidth(t *testing
 	if len(lines) < 3 {
 		t.Fatalf("expected wrapping at the minimum width: %q", lines)
 	}
-	parts := []string{strings.TrimSpace(lines[1][col:])}
+	flagCell := "--" + long + " "
+	first := strings.Index(lines[1], flagCell)
+	if first < 0 {
+		t.Fatalf("first row: %q", lines[1])
+	}
+	parts := []string{lines[1][first+len(flagCell):]}
 	for _, l := range lines[2:] {
 		seg := l[col:]
 		if strings.TrimSpace(l[:col]) != "" || len(seg) > minDescriptionWidth {

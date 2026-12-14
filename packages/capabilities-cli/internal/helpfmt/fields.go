@@ -33,6 +33,7 @@ type Field struct {
 	Flag        *string        `json:"flag"` // null when pass is json-only
 	Pass        string         `json:"pass"` // "flag" | "json-only"
 	Constraints map[string]any `json:"constraints"`
+	Description string         `json:"description,omitempty"` // schema property description; omitted when none
 }
 
 // constraintKeys are JSON Schema keywords surfaced in help when present.
@@ -88,6 +89,9 @@ func fieldFromProp(name string, prop map[string]any, required bool, flags *flags
 		Required:    required,
 		Pass:        PassJSONOnly,
 		Constraints: extractConstraints(prop),
+	}
+	if d, ok := prop["description"].(string); ok {
+		f.Description = d
 	}
 	if ff, ok := flags.LookupName(name); ok && ff.Pass == flagschema.PassFlag {
 		flag := "--" + ff.FlagName
