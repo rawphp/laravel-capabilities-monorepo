@@ -169,16 +169,19 @@ func FormatHumanCapability(h CapabilityHelp) string {
 		fmt.Fprintf(&b, "  (no properties)\n")
 	} else {
 		// Columns: NAME TYPE REQUIRED PASS CONSTRAINTS FLAG DESCRIPTION.
-		// FLAG pads to its widest value so DESCRIPTION lines up as the last column.
-		flagWidth := utf8.RuneCountInString("FLAG")
+		// NAME, TYPE and FLAG widen to their widest value, so every row ends where
+		// the header does and DESCRIPTION is one straight last column. REQUIRED,
+		// PASS and CONSTRAINTS values always fit their widths.
+		nameWidth, typeWidth, flagWidth := 16, 12, utf8.RuneCountInString("FLAG")
 		for _, f := range h.Fields {
-			if n := utf8.RuneCountInString(fieldFlag(f)); n > flagWidth {
-				flagWidth = n
-			}
+			nameWidth = max(nameWidth, utf8.RuneCountInString(f.Name))
+			typeWidth = max(typeWidth, utf8.RuneCountInString(f.Type))
+			flagWidth = max(flagWidth, utf8.RuneCountInString(fieldFlag(f)))
 		}
 		row := func(name, typ, req, pass, constraints, flag string) string {
-			return fmt.Sprintf("  %-16s %-12s %-8s %-10s %-24s %s ",
-				name, typ, req, pass, constraints, padRight(flag, flagWidth))
+			return fmt.Sprintf("  %s %s %-8s %-10s %-24s %s ",
+				padRight(name, nameWidth), padRight(typ, typeWidth), req, pass, constraints,
+				padRight(flag, flagWidth))
 		}
 		header := row("NAME", "TYPE", "REQUIRED", "PASS", "CONSTRAINTS", "FLAG")
 		col := utf8.RuneCountInString(header)
