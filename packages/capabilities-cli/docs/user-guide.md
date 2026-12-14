@@ -386,6 +386,28 @@ capabilities <domain> --help                 # verbs under a domain
 capabilities <domain> <verb> --help --json   # capability_help envelope
 ```
 
+Verb help lists each input field in an INPUT table. DESCRIPTION, the last
+column, is the field's schema `description`, or `-` when it has none. A
+description longer than the line (120 columns) continues on the next lines
+under the column and is never cut:
+
+```text
+$ capabilities leave request --help
+...
+INPUT:
+  NAME             TYPE         REQUIRED PASS       CONSTRAINTS              FLAG            DESCRIPTION
+  end_date         string       yes      flag       format="date"            --end-date      Last day of leave.
+  leave_type_id    integer      yes      flag       minimum=1                --leave-type-id Leave type id. List the ids
+                                                                                             with capabilities
+                                                                                             leave_type list.
+  note             string       no       flag       maxLength=500            --note          -
+  start_date       string       yes      flag       format="date"            --start-date    First day of leave.
+```
+
+With `--json`, each row in `data.fields` carries the same text under
+`description`; a field with none has no `description` key. Only top-level
+properties are listed; `capabilities describe <name>` shows nested ones.
+
 Unmapped capabilities (no usable `cli` metadata / name shape) remain available
 via `run` / `describe` only.
 
