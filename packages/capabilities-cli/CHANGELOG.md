@@ -20,6 +20,12 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
 
 ### Changed
 
+- **Human help wraps long descriptions.** `capabilities <domain> --help` wraps a long verb
+  description under its column, and verb help prints the title line alone with the
+  description as its own wrapped paragraph. Lines fit the terminal's width (at least 60
+  columns), or 100 columns when stdout is not a terminal; the INPUT table's DESCRIPTION
+  column follows the same width. VERB and NAME in domain help widen to their longest value.
+  `--json` help is unchanged.
 - **`run --retry-last --idempotency-key=KEY` sends the last input under `KEY`.** Before, the
   stored key won over the one passed. `--retry-last` alone still reuses the last key.
 - **`run` offers a new key after a retryable server failure.** When the server answers HTTP 500
