@@ -324,8 +324,11 @@ capability. `readOnly` appears in `--json` only when true. `idempotent` appears
 when the capability declares it, as the server sends it: `true`, `false`,
 `"required"`, `"optional"` or `"none"`. It is the capability's idempotency-key
 policy: `"optional"` (or `true`) honours a key when one is sent, `"required"` refuses
-an invoke without one, `"none"` (or `false`) ignores keys. Compare the value; do not
-test whether the key is present or truthy, since `"none"` is truthy.
+an invoke without one, `"none"` (or `false`) ignores keys. The policy applies only to
+mutating capabilities: when `readOnly` is true the server ignores keys whatever
+`idempotent` says, and a server with idempotency turned off ignores them for every
+capability. Compare the value; do not test whether the key is present or truthy,
+since `"none"` is truthy.
 
 `describe`, `run` and domain/verb invokes print a one-line **stderr** warning when
 the capability is deprecated (`capability "x" is deprecated; successor: y`) or

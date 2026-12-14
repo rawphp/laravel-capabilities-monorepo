@@ -22,8 +22,9 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   the failure replays it for the old key.
 - **`describe --json` prints `idempotent` as the capability declares it.** Before, the key
   appeared only when `true`. Now it also appears as `false` and as the strings `"required"`,
-  `"optional"` and `"none"`. It is the idempotency-key policy (`"none"` or `false`: keys
-  ignored), so a script that tests the key's presence or truthiness now reads `"none"` as
+  `"optional"` and `"none"`. It is the idempotency-key policy of a mutating capability
+  (`"none"` or `false`: keys ignored; when `readOnly` is true the server ignores keys
+  whatever `idempotent` says), so a script that tests the key's presence or truthiness now reads `"none"` as
   keyed: compare the value instead. The schema cache key
   moves to `v3`, so entries an earlier CLI cached are fetched again on first use.
 
