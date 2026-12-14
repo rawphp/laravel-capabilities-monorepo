@@ -19,8 +19,12 @@ const (
 )
 
 // domainDescriptionIndent starts a domain-help description on the lines under its row
-// when the line is too narrow for the DESCRIPTION column.
-const domainDescriptionIndent = "      "
+// when the line is too narrow for the DESCRIPTION column. domainNameIndent starts a
+// canonical name that has to go on its own line between the verb and the description.
+const (
+	domainDescriptionIndent = "      "
+	domainNameIndent        = "    "
+)
 
 // LineWidth is the width human help wraps to: the terminal's columns, never fewer than
 // MinLineWidth, when stdout is a terminal, else DefaultLineWidth.
@@ -263,11 +267,12 @@ func FormatHumanDomain(domain string, verbs []DomainVerb, width int) string {
 		// description on its own lines under the row instead of past the line.
 		underRow := width-(2+verbWidth+1+nameWidth+1) < minDescriptionWidth
 		for _, v := range sorted {
-			prefix := fmt.Sprintf("  %s %s ", padRight(v.Verb, verbWidth), padRight(v.Name, nameWidth))
 			if underRow {
-				fmt.Fprintf(&b, "%s\n", strings.TrimRight(prefix, " "))
-				prefix = domainDescriptionIndent
+				fmt.Fprintf(&b, "%s\n", domainRowHead(v, verbWidth, nameWidth, width))
+				writeDescription(&b, domainDescriptionIndent, v.Description, width)
+				continue
 			}
+			prefix := fmt.Sprintf("  %s %s ", padRight(v.Verb, verbWidth), padRight(v.Name, nameWidth))
 			writeDescription(&b, prefix, v.Description, width)
 		}
 	}
@@ -276,6 +281,20 @@ func FormatHumanDomain(domain string, verbs []DomainVerb, width int) string {
 	fmt.Fprintf(&b, "  capabilities %s <verb> [flags]\n", domain)
 	fmt.Fprintf(&b, "  capabilities %s --help --json\n", domain)
 	return b.String()
+}
+
+// domainRowHead is the verb and name of a row whose description goes under it. The
+// VERB and NAME columns are kept while the widest row fits width. When it does not,
+// verb and name sit one space apart, and a pair still wider than width puts the name
+// on its own line, so only a verb or name longer than the line itself runs past it.
+func domainRowHead(v DomainVerb, verbWidth, nameWidth, width int) string {
+	if 2+verbWidth+1+nameWidth <= width {
+		return strings.TrimRight("  "+padRight(v.Verb, verbWidth)+" "+v.Name, " ")
+	}
+	if head := "  " + v.Verb + " " + v.Name; utf8.RuneCountInString(head) <= width {
+		return head
+	}
+	return "  " + v.Verb + "\n" + domainNameIndent + v.Name
 }
 
 func buildExamples(info CapabilityInfo, fields []Field) Examples {
