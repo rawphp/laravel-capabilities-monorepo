@@ -320,7 +320,9 @@ capabilities describe <name> [--json] [--no-cache] [--profile=NAME]
 ```
 
 JSON Schema, description, and `readOnly` / `idempotent` flags for one
-capability. `readOnly` / `idempotent` appear in `--json` only when true.
+capability. `readOnly` appears in `--json` only when true. `idempotent` appears
+when the capability declares it, as the server sends it: `true`, `false`,
+`"required"`, `"optional"` or `"none"`.
 
 `describe`, `run` and domain/verb invokes print a one-line **stderr** warning when
 the capability is deprecated (`capability "x" is deprecated; successor: y`) or
