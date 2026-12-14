@@ -25,9 +25,11 @@ https://github.com/rawphp/laravel-capabilities-monorepo/blob/main/docs/versionin
   description as its own wrapped paragraph. Lines fit the terminal's width (at least 60
   columns), or 100 columns when stdout is not a terminal. VERB and NAME in domain help widen
   to their longest value; when that leaves the description fewer than 24 columns, each
-  description goes on its own lines under its row. The INPUT table's DESCRIPTION column wraps
-  to the same width but keeps at least 24 columns, running past a narrow line. `--json` help
-  is unchanged.
+  description goes on its own lines under its row. When the VERB and NAME columns are
+  themselves wider than the line, verb and name sit one space apart, and a pair still too
+  wide puts the name on its own line. Only a single word, verb or name longer than the line
+  runs past it. The INPUT table's DESCRIPTION column wraps to the same width but keeps at
+  least 24 columns, running past a narrow line. `--json` help is unchanged.
 - **`run --retry-last --idempotency-key=KEY` sends the last input under `KEY`.** Before, the
   stored key won over the one passed. `--retry-last` alone still reuses the last key.
 - **`run` offers a new key after a retryable server failure.** When the server answers HTTP 500

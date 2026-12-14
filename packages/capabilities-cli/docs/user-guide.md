@@ -416,7 +416,7 @@ VERBS:
 
 When the line would leave the description column fewer than 24 columns (a
 narrow terminal, or a long verb or name), each description goes on its own
-lines under its row, indented six spaces, so every line still fits:
+lines under its row, indented six spaces:
 
 ```text
 $ capabilities people --help          # 60-column terminal
@@ -429,6 +429,27 @@ VERBS:
       Update the column mapping of a people import that is
       still in review. Pass the import id.
 ```
+
+When VERB and NAME are themselves wider than the line, the columns are
+dropped: verb and name sit one space apart, and a pair still wider than the
+line puts the name on its own line, indented four spaces:
+
+```text
+$ capabilities people --help          # 60-column terminal
+people — domain capabilities
+
+VERBS:
+  add people.add_from_import.with_columns
+      Add a person.
+  update-import-columns-now
+    people.update_import.columns.mapped
+      Update the column mapping of a people import that is
+      still in review. Pass the import id.
+```
+
+So every line of the verb list fits the line width. The one exception is a
+single word, verb or name that is itself longer than the line: it is printed
+whole and runs past it.
 
 Verb help prints `<domain> <verb>` alone on the title line, then the
 capability's description as its own paragraph, wrapped from column 0.
