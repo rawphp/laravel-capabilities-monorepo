@@ -20,5 +20,13 @@ factory:
     - composer format:test
     - composer analyse
     - composer test
+  # Job names in .github/workflows. The merge queue needs each one to pass, so a rename changes both.
+  required_checks:
+    - "PHP unit + coverage (core + messaging + AI)"
+    - "PHP 8.2 / illuminate ^11.0 (prefer-lowest)"
+    - "PHP 8.5 / illuminate ^13.0 (prefer-stable)"
+    - "Go unit + coverage (capabilities-cli)"
+    - "Rust unit + coverage (laravel-capabilities-rust)"
+    - "Rust crate builds from its split mirror (git dependency)"
   limits: { minutes: 90, gate_retries: 2 }
   autonomy: pr
